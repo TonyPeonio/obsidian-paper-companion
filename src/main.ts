@@ -4,7 +4,7 @@ import { homedir } from "os";
 import { emptyCatalog, emptyIndex, embedText, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, resolveItemKey, semanticSearchState, syncSummary, type Catalog, type PaperIndex, type PaperItem, type Ranked } from "./core/catalog";
 import { explainExportError, parseExport } from "./core/exports";
 import type { HttpRequest } from "./core/http";
-import { appendQA, freshNotePath, hasReadingNotes, localDate, mergeLiteratureNote, noteBaseName, pdfCandidates, renderLiteratureNote, replaceSection, safeFileName, SECTION_READING, splitFrontmatter, tameModelMarkdown } from "./core/notes";
+import { appendQA, freshNotePath, hasReadingNotes, localDate, mergeLiteratureNote, noteBaseName, pdfCandidates, renderLiteratureNote, replaceSection, safeFileName, sectionBody, SECTION_READING, splitFrontmatter, tameModelMarkdown } from "./core/notes";
 import { OllamaClient, OllamaError } from "./core/ollama";
 import { readPdfPages, type PdfJsLike } from "./core/pdf";
 import { askMessages, budgetPages, hasPageCitations, readingNotesMessages } from "./core/reading";
@@ -439,7 +439,11 @@ export default class PaperCompanionPlugin extends Plugin {
 		}
 		// The section is replaced as a whole, so ask before that costs the user anything: notes
 		// from an earlier run that they may have corrected or added to.
-		if (hasReadingNotes(await this.app.vault.read(file))) {
+		const before = await this.app.vault.read(file);
+		// What the section held when the user was last asked (or when it was seen to hold nothing
+		// of theirs). The model takes minutes; the section is only replaced if it still holds this.
+		let seen = sectionBody(before, SECTION_READING);
+		if (hasReadingNotes(before)) {
 			const confirm = new ConfirmModal(
 				this.app,
 				"Replace the reading notes?",
@@ -468,8 +472,36 @@ export default class PaperCompanionPlugin extends Plugin {
 				return;
 			}
 			const footer = `_Written by ${this.settings.chatModel} from ${budget.pagesIncluded.length} of ${extracted.numPages} pages on ${today()}${budget.truncated ? "; pages were sampled to fit the context window" : ""}._`;
-			// vault.process reads and writes in one step, so an edit made in between cannot be lost.
-			await this.app.vault.process(file, (current) => replaceSection(current, SECTION_READING, `${tameModelMarkdown(text)}\n\n${footer}`));
+			const section = `${tameModelMarkdown(text)}\n\n${footer}`;
+			for (;;) {
+				const outcome = { edited: false };
+				// vault.process reads and writes in one step, so an edit made elsewhere in the note
+				// while the model was answering is kept. Text that appeared under the heading itself
+				// in that time is not what the user was asked about (or nothing was asked, because
+				// the section was empty): it is left in place and the user is asked about it.
+				await this.app.vault.process(file, (current) => {
+					const now = sectionBody(current, SECTION_READING);
+					if (now !== seen && hasReadingNotes(current)) {
+						outcome.edited = true;
+						seen = now;
+						return current;
+					}
+					return replaceSection(current, SECTION_READING, section);
+				});
+				if (!outcome.edited) break;
+				notice.hide();
+				const again = new ConfirmModal(
+					this.app,
+					"Replace the reading notes?",
+					`The reading notes section of "${file.basename}" was edited while ${this.settings.chatModel} was reading the paper. Writing the new reading notes replaces everything under that heading, including what was added or changed there in the meantime. The rest of the note is not touched.`,
+					"Replace",
+				);
+				again.open();
+				if (!(await again.result)) {
+					new Notice("The reading notes were not written: the section was edited while the model was working and was left as it is. Move your text under another heading and run the command again.", 12000);
+					return;
+				}
+			}
 			new Notice(hasPageCitations(text) ? "Reading notes written." : "Reading notes written, but the model did not cite pages; try a larger model.", 8000);
 		} catch (err) {
 			new Notice(`Reading notes failed: ${this.describeModelError(err)}`, 12000);

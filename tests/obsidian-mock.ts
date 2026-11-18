@@ -3,11 +3,30 @@
 export class Plugin {}
 export class ItemView {}
 export class Modal {}
+export class SuggestModal {}
 export class PluginSettingTab {}
 export class Setting {}
-export class Notice {}
-export class TFile {}
+/** Records every message, so a test of main.ts can read what the user was told. */
+export class Notice {
+	static shown: string[] = [];
+	constructor(message = "") {
+		if (message) Notice.shown.push(message);
+	}
+	setMessage(message: string): this {
+		Notice.shown.push(message);
+		return this;
+	}
+	hide(): void {}
+}
+export class TFile {
+	path = "";
+	basename = "";
+	extension = "md";
+}
 export class TFolder {}
+export class Vault {
+	static recurseChildren(): void {}
+}
 export class MarkdownView {}
 export class WorkspaceLeaf {}
 export class FileSystemAdapter {}

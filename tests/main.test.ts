@@ -1,0 +1,126 @@
+// main.ts's own paths, run against a stand-in for the Obsidian app: a vault that holds one
+// note in memory, a metadata cache that knows its frontmatter, and modals whose answers the
+// test supplies. The model is a function, so a test can change the note "while it answers".
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Notice, TFile } from "obsidian";
+import type { PaperItem } from "../src/core/catalog";
+import { renderLiteratureNote, replaceSection, sectionBody, SECTION_READING } from "../src/core/notes";
+
+const ui = vi.hoisted(() => ({
+	/** Every yes/no question the plugin asked. */
+	confirms: [] as { heading: string; message: string }[],
+	/** The user's answers to them, in order; Cancel when the list is empty. */
+	answers: [] as boolean[],
+}));
+
+vi.mock("../src/modals", () => {
+	class ConfirmModal {
+		result: Promise<boolean>;
+		constructor(_app: unknown, heading: string, message: string) {
+			ui.confirms.push({ heading, message });
+			this.result = Promise.resolve(ui.answers.shift() ?? false);
+		}
+		open(): void {}
+	}
+	class QuestionModal {
+		result = Promise.resolve(null);
+		open(): void {}
+	}
+	class FindPapersModal {
+		open(): void {}
+	}
+	return { ConfirmModal, QuestionModal, FindPapersModal };
+});
+
+import PaperCompanionPlugin from "../src/main";
+
+const paper: PaperItem = {
+	key: "ABCD1234",
+	version: 3,
+	itemType: "journalArticle",
+	title: "Notes on the Analytical Engine",
+	creators: ["Lovelace, Ada"],
+	year: "1843",
+	abstract: "We describe the engine.",
+	tags: [],
+	collections: [],
+	pdfPath: "/z/storage/XY/engine.pdf",
+};
+
+const MODEL_NOTES = "### Claim\n- It computes [p. 1]";
+
+/** A plugin wired to one in-memory note; `whileModelAnswers` runs in the middle of the model call. */
+function setup(initial: string, whileModelAnswers: (note: { content: string }) => void = () => {}) {
+	const note = { content: initial };
+	const file = Object.assign(new TFile(), { path: "Papers/Lovelace 1843.md", basename: "Lovelace 1843" });
+	const plugin = new (PaperCompanionPlugin as unknown as new () => PaperCompanionPlugin)();
+	const internals = plugin as unknown as Record<string, unknown>;
+	internals.app = {
+		vault: {
+			read: async () => note.content,
+			process: async (_file: TFile, fn: (data: string) => string) => (note.content = fn(note.content)),
+		},
+		metadataCache: { getFileCache: () => ({ frontmatter: { zotero_key: paper.key } }) },
+	};
+	plugin.catalog = { version: 1, source: "zotero", updated: "", items: { [paper.key]: paper } };
+	internals.ollama = {
+		chat: async () => {
+			whileModelAnswers(note);
+			return MODEL_NOTES;
+		},
+	};
+	// The PDF is not what is tested here.
+	vi.spyOn(internals as { pagesFor: () => Promise<unknown> }, "pagesFor").mockResolvedValue({ pages: ["The engine computes."], numPages: 1 });
+	return { plugin, file, note };
+}
+
+beforeEach(() => {
+	ui.confirms.length = 0;
+	ui.answers.length = 0;
+	Notice.shown.length = 0;
+});
+
+describe("Write reading notes, when the note changes while the model is answering", () => {
+	const mine = "My own reading: check equation 3 against the table.";
+
+	it("does not delete text typed under Reading notes in the meantime without asking", async () => {
+		// The section held only the placeholder when the command started, so nothing was asked.
+		const { plugin, file, note } = setup(renderLiteratureNote(paper), (n) => (n.content = replaceSection(n.content, SECTION_READING, mine)));
+		await plugin.writeReadingNotes(file);
+		// The user is asked now, and answers Cancel: the text is still there, nothing was written.
+		expect(ui.confirms).toHaveLength(1);
+		expect(ui.confirms[0].message).toMatch(/while/);
+		expect(sectionBody(note.content, SECTION_READING)).toBe(mine);
+		expect(Notice.shown.join("\n")).toMatch(/not written/);
+		expect(Notice.shown.join("\n")).not.toMatch(/Reading notes written/);
+	});
+
+	it("writes the notes over that text when the user agrees", async () => {
+		const { plugin, file, note } = setup(renderLiteratureNote(paper), (n) => (n.content = replaceSection(n.content, SECTION_READING, mine)));
+		ui.answers.push(true);
+		await plugin.writeReadingNotes(file);
+		expect(ui.confirms).toHaveLength(1);
+		expect(sectionBody(note.content, SECTION_READING)).toMatch(/^### Claim\n- It computes \[p\. 1\]\n\n_Written by /);
+		expect(note.content).not.toContain(mine);
+	});
+
+	it("asks again when notes the user agreed to replace were edited in the meantime", async () => {
+		const old = replaceSection(renderLiteratureNote(paper), SECTION_READING, "### Claim\n- old [p. 2]");
+		const { plugin, file, note } = setup(old, (n) => (n.content = n.content.replace("- old [p. 2]", "- old [p. 2]\n- and a correction of mine")));
+		ui.answers.push(true); // "Replace" for the notes as they were when the command started
+		await plugin.writeReadingNotes(file);
+		expect(ui.confirms).toHaveLength(2);
+		expect(note.content).toContain("- and a correction of mine");
+		expect(note.content).not.toContain("It computes");
+	});
+
+	it("asks nothing and writes when the section is as it was, keeping edits made elsewhere in the note", async () => {
+		const { plugin, file, note } = setup(renderLiteratureNote(paper), (n) => (n.content += "A thought added under My notes.\n"));
+		await plugin.writeReadingNotes(file);
+		expect(ui.confirms).toHaveLength(0);
+		expect(sectionBody(note.content, SECTION_READING)).toMatch(/^### Claim\n- It computes \[p\. 1\]/);
+		expect(note.content).toContain("## My notes\n\nA thought added under My notes.\n");
+		expect(Notice.shown).toContain("Reading notes written.");
+	});
+});
