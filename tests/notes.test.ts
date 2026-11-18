@@ -134,6 +134,30 @@ describe("replaceSection / sectionBody / appendQA", () => {
 		expect(replaceSection("```\nnever closed\n\n## Reading notes\n\nold\n", SECTION_READING, "new")).toBe("```\nnever closed\n\n## Reading notes\n\nnew\n");
 	});
 
+	it("never stretches a section over the user's sections because of a code fence that is not closed", () => {
+		// Reading notes written by 0.1.2 (which did not close a fence the model left open), with the user's notes below.
+		const open = "## Reading notes\n\n### Method\n```python\nx = 1\n\n## My notes\n\nmine, keep\n\n## Q&A\n\n**Q:** a\n";
+		expect(sectionBody(open, "Reading notes")).toBe("### Method\n```python\nx = 1");
+		expect(replaceSection(open, SECTION_READING, "new")).toBe("## Reading notes\n\nnew\n\n## My notes\n\nmine, keep\n\n## Q&A\n\n**Q:** a\n");
+		expect(hasReadingNotes(open)).toBe(true);
+		expect(sectionBody(open, "My notes")).toBe("mine, keep");
+		// The sections below it are still found, so nothing is appended a second time.
+		expect(appendQA(open, "b", "c", "2026-11-17").match(/## Q&A/g)).toHaveLength(1);
+		expect(appendQA(open, "b", "c", "2026-11-17")).toContain("## My notes\n\nmine, keep\n\n## Q&A\n\n**Q:** a\n\n**Q (2026-11-17):** b\n\n**A:** c\n");
+		// Code blocks that are closed keep their protection when a later fence is left open.
+		const mixed = "## Q&A\n\n```sh\n# a comment\n```\n\nmore\n\n## My notes\n\n```\nopen\n\n# Mine\n";
+		expect(sectionBody(mixed, "Q&A")).toBe("```sh\n# a comment\n```\n\nmore");
+		expect(sectionBody(mixed, "My notes")).toBe("```\nopen");
+	});
+
+	it("does not take a line of inline code for the start of a code block", () => {
+		// "```x``` …" on one line is inline code (a backtick fence cannot have a backtick after it).
+		const inline = "## Reading notes\n\n```pip install x``` installs it\n\n## My notes\n\nmine\n\n```\ncode\n```\n";
+		expect(sectionBody(inline, "Reading notes")).toBe("```pip install x``` installs it");
+		expect(replaceSection(inline, SECTION_READING, "new")).toBe("## Reading notes\n\nnew\n\n## My notes\n\nmine\n\n```\ncode\n```\n");
+		expect(tameModelMarkdown("```pip install x``` installs it\n## Next")).toBe("```pip install x``` installs it\n### Next");
+	});
+
 	it("works on notes with Windows line endings", () => {
 		const crlf = "# T\r\n\r\n## Reading notes\r\n\r\nold\r\n\r\n## My notes\r\n\r\nmine\r\n";
 		expect(sectionBody(crlf, "Reading notes")).toBe("old");

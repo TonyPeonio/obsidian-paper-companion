@@ -150,6 +150,8 @@ function fenceTracker(): (line: string) => boolean {
 		const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
 		if (!m) return open !== null;
 		if (!open) {
+			// "```x``` and more" is inline code: nothing after an opening backtick fence may hold a backtick.
+			if (m[1][0] === "`" && m[2].includes("`")) return false;
 			open = { ch: m[1][0], len: m[1].length };
 			return true;
 		}
@@ -168,28 +170,35 @@ interface SectionRange {
 /**
  * Where the body under `## heading` lies. A `#` line inside a fenced code block (a Python
  * comment in an answer, say) is not a heading, so it neither starts nor ends a section.
+ *
+ * A fence that is never closed is not a code block here: from its opening line on (`plainFrom`)
+ * every heading counts. Otherwise the section holding it would run to the end of the note and
+ * replacing it would delete the user's sections below, and a section below it would be
+ * reported missing and appended a second time.
  */
-function sectionRange(content: string, heading: string, respectFences = true): SectionRange | null {
+function sectionRange(content: string, heading: string, plainFrom = Infinity): SectionRange | null {
 	const want = `## ${heading}`;
-	const inFence = respectFences ? fenceTracker() : () => false;
+	const inFence = fenceTracker();
 	let bodyStart = -1;
+	/** Offset of the line that opened the fence still open, or -1. */
+	let openedAt = -1;
 	let pos = 0;
 	for (;;) {
 		const nl = content.indexOf("\n", pos);
 		const raw = content.slice(pos, nl < 0 ? content.length : nl);
 		const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-		if (!inFence(line)) {
-			if (bodyStart >= 0) {
-				if (/^#{1,2} /.test(line)) return { bodyStart, end: pos };
-			} else if (line.replace(/[ \t]+$/, "") === want) bodyStart = pos + line.length;
-		}
+		if (pos < plainFrom && inFence(line)) {
+			if (openedAt < 0) openedAt = pos;
+			// A plain line reports the state the tracker is left in after this line.
+			else if (!inFence("")) openedAt = -1;
+		} else if (bodyStart >= 0) {
+			if (/^#{1,2} /.test(line)) return { bodyStart, end: pos };
+		} else if (line.replace(/[ \t]+$/, "") === want) bodyStart = pos + line.length;
 		if (nl < 0) break;
 		pos = nl + 1;
 	}
-	if (bodyStart >= 0) return { bodyStart, end: content.length };
-	// A note whose last code fence is never closed: fall back to the plain reading rather
-	// than report the section missing and append a second one.
-	return respectFences && inFence("") ? sectionRange(content, heading, false) : null;
+	if (openedAt >= 0) return sectionRange(content, heading, openedAt);
+	return bodyStart >= 0 ? { bodyStart, end: content.length } : null;
 }
 
 export function hasSection(content: string, heading: string): boolean {
