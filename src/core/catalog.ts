@@ -108,6 +108,28 @@ export function semanticSearchState(catalog: Catalog, index: PaperIndex, model: 
 	return { ready: true, reason: "" };
 }
 
+export interface SyncResult {
+	count: number;
+	source: Catalog["source"];
+	withPdf: number;
+	/** Papers without a PDF only because the linked-attachment base directory is not set. */
+	linkedUnresolved: number;
+	/** ", 12 embedded for search by meaning" and the like; may be empty. */
+	embedNote: string;
+}
+
+/** The sentence(s) shown when a sync ends, including what the user can still fix. */
+export function syncSummary(r: SyncResult): string {
+	const papers = r.count === 1 ? "1 paper" : `${r.count} papers`;
+	let text = `Synced ${papers} from ${r.source === "zotero" ? "Zotero" : "the export file"} (${r.withPdf} with a PDF)${r.embedNote}.`;
+	if (r.linkedUnresolved > 0) {
+		text += ` ${r.linkedUnresolved === 1 ? "1 paper has" : `${r.linkedUnresolved} papers have`} a linked PDF that could not be located: set "Linked attachment base directory" in the plugin settings (Zotero shows it under Settings → Advanced → Files and Folders) and sync again.`;
+	} else if (r.count > 0 && r.withPdf === 0 && r.source === "zotero") {
+		text += ' No PDF was found: check "Zotero data directory" in the plugin settings.';
+	}
+	return text;
+}
+
 export function rankBySimilarity(queryVec: number[], catalog: Catalog, index: PaperIndex, limit = 20): Ranked[] {
 	const out: Ranked[] = [];
 	for (const item of Object.values(catalog.items)) {

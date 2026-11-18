@@ -1,8 +1,8 @@
 import { Notice, Plugin, TFile, TFolder, Vault, loadPdfJs, normalizePath, requestUrl } from "obsidian";
 import { readFile } from "fs/promises";
 import { homedir } from "os";
-import { emptyCatalog, emptyIndex, embedText, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, resolveItemKey, semanticSearchState, type Catalog, type PaperIndex, type PaperItem, type Ranked } from "./core/catalog";
-import { parseExport } from "./core/exports";
+import { emptyCatalog, emptyIndex, embedText, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, resolveItemKey, semanticSearchState, syncSummary, type Catalog, type PaperIndex, type PaperItem, type Ranked } from "./core/catalog";
+import { explainExportError, parseExport } from "./core/exports";
 import type { HttpRequest } from "./core/http";
 import { appendQA, freshNotePath, localDate, mergeLiteratureNote, noteBaseName, pdfCandidates, renderLiteratureNote, replaceSection, safeFileName, SECTION_READING, splitFrontmatter, tameModelMarkdown } from "./core/notes";
 import { OllamaClient, OllamaError } from "./core/ollama";
@@ -121,20 +121,36 @@ export default class PaperCompanionPlugin extends Plugin {
 		try {
 			let items: PaperItem[];
 			let source: Catalog["source"];
+			let linkedUnresolved = 0;
 			if (await this.zotero.available()) {
 				const collections = await this.zotero.collections();
 				items = await this.zotero.topItems(collections);
 				notice.setMessage(`Paper Companion: ${items.length} papers, resolving PDFs…`);
 				const attachments = await this.zotero.attachments();
-				attachPdfs(items, attachments, expandHome(this.settings.zoteroDataDir), expandHome(this.settings.linkedAttachmentBaseDir));
+				({ linkedUnresolved } = attachPdfs(items, attachments, expandHome(this.settings.zoteroDataDir), expandHome(this.settings.linkedAttachmentBaseDir)));
 				source = "zotero";
 			} else if (this.settings.exportFilePath.trim()) {
-				const text = await readFile(expandHome(this.settings.exportFilePath), "utf8");
-				items = parseExport(text);
+				const exportPath = expandHome(this.settings.exportFilePath);
+				try {
+					items = parseExport(await readFile(exportPath, "utf8"));
+				} catch (err) {
+					notice.hide();
+					new Notice(explainExportError(exportPath, err), 15000);
+					return;
+				}
 				source = "export";
 			} else {
 				notice.hide();
 				new Notice(`No Zotero at ${this.zotero.baseUrl}. Start Zotero and enable "Allow other applications on this computer to communicate with Zotero" (Settings → Advanced), or set an export file in the plugin settings.`, 15000);
+				return;
+			}
+			if (items.length === 0) {
+				// An empty answer (a library still loading, another profile, an export of one
+				// collection) must not throw away the catalog and every embedding made so far.
+				notice.hide();
+				const had = Object.keys(this.catalog.items).length;
+				const from = source === "zotero" ? `Zotero at ${this.zotero.baseUrl} answered but listed no papers` : "The export file lists no papers";
+				new Notice(`${from} (articles, books, preprints, reports, theses).${had ? ` The ${had} papers from the last sync were kept.` : ""} If the library is still loading, sync again in a moment.`, 15000);
 				return;
 			}
 			this.catalog = { version: 1, source, updated: new Date().toISOString(), items: Object.fromEntries(items.map((i) => [i.key, i])) };
@@ -143,7 +159,8 @@ export default class PaperCompanionPlugin extends Plugin {
 			const embedded = await this.embedMissing((done, total) => notice.setMessage(`Paper Companion: embedding ${done}/${total} papers…`));
 			notice.hide();
 			const withPdf = items.filter((i) => i.pdfPath).length;
-			new Notice(`Synced ${items.length} papers from ${source === "zotero" ? "Zotero" : "the export file"} (${withPdf} with a PDF)${embedded.note}.`, 8000);
+			const summary = syncSummary({ count: items.length, source, withPdf, linkedUnresolved, embedNote: embedded.note });
+			new Notice(summary, linkedUnresolved || withPdf === 0 ? 15000 : 8000);
 		} catch (err) {
 			notice.hide();
 			new Notice(`Paper Companion: ${(err as Error).message}`, 12000);
@@ -212,8 +229,11 @@ export default class PaperCompanionPlugin extends Plugin {
 
 	findPapers(): void {
 		if (Object.keys(this.catalog.items).length === 0) {
-			new Notice("The library is empty. Run \"Sync Zotero library\" first.", 8000);
-			void this.syncLibrary();
+			// First use: read the library (the sync shows its own progress and says what is
+			// missing when it cannot), then open the search the user asked for.
+			void this.syncLibrary().then(() => {
+				if (Object.keys(this.catalog.items).length > 0) this.findPapers();
+			});
 			return;
 		}
 		new FindPapersModal(this.app, this, null, (r) => this.openLiteratureNote(r.item)).open();

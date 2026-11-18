@@ -55,9 +55,13 @@ describe("ZoteroClient", () => {
 		expect(resolveAttachmentPath(att("A3", "P", "C:\\papers\\y.pdf"), "/home/t/Zotero")).toBe("C:\\papers\\y.pdf");
 		expect(resolveAttachmentPath({ key: "A4", parentItem: "P", contentType: "application/pdf", filename: "z.pdf", title: "" }, "D:/Zotero")).toBe("D:/Zotero/storage/A4/z.pdf");
 		const items = [toPaperItem(zoteroItem("P"), new Map())!, toPaperItem(zoteroItem("Q"), new Map())!];
-		attachPdfs(items, [att("H", "P", "storage:page.html", "text/html"), att("A1", "P", "storage:Paper.pdf"), att("A9", "P", "storage:Second.pdf"), att("L", "Q", "attachments:q.pdf")], "/z");
+		const attachments = [att("H", "P", "storage:page.html", "text/html"), att("A1", "P", "storage:Paper.pdf"), att("A9", "P", "storage:Second.pdf"), att("L", "Q", "attachments:q.pdf")];
+		// Q's only PDF is a linked file and no base directory is set: counted, so the sync can say so.
+		expect(attachPdfs(items, attachments, "/z")).toEqual({ linkedUnresolved: 1 });
 		expect(items[0].pdfPath).toBe("/z/storage/A1/Paper.pdf");
 		expect(items[1].pdfPath).toBeUndefined();
+		expect(attachPdfs(items, attachments, "/z", "/linked/")).toEqual({ linkedUnresolved: 0 });
+		expect(items[1].pdfPath).toBe("/linked/q.pdf");
 	});
 
 	it("extracts years from Zotero date strings", () => {

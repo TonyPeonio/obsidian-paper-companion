@@ -182,8 +182,9 @@ export function yearOf(date: string): string | undefined {
  * Attaches the first PDF of each parent to its item. `storage:Name.pdf` lives in
  * `<dataDir>/storage/<attachment key>/Name.pdf`; `attachments:rel/path` is relative to the
  * linked-attachment base directory (when the user set one); absolute paths pass through.
+ * Returns how many papers were left without a PDF only because that directory is not set.
  */
-export function attachPdfs(items: PaperItem[], attachments: ZoteroAttachment[], dataDir: string, linkedBaseDir = ""): void {
+export function attachPdfs(items: PaperItem[], attachments: ZoteroAttachment[], dataDir: string, linkedBaseDir = ""): { linkedUnresolved: number } {
 	const byParent = new Map<string, ZoteroAttachment[]>();
 	for (const a of attachments) {
 		if (!a.parentItem || !isPdf(a)) continue;
@@ -191,15 +192,20 @@ export function attachPdfs(items: PaperItem[], attachments: ZoteroAttachment[], 
 		list.push(a);
 		byParent.set(a.parentItem, list);
 	}
+	// Papers whose only PDFs are linked files that cannot be placed without the base directory.
+	let linkedUnresolved = 0;
 	for (const item of items) {
-		for (const a of byParent.get(item.key) ?? []) {
+		const pdfs = byParent.get(item.key) ?? [];
+		for (const a of pdfs) {
 			const resolved = resolveAttachmentPath(a, dataDir, linkedBaseDir);
 			if (resolved) {
 				item.pdfPath = resolved;
 				break;
 			}
 		}
+		if (!item.pdfPath && pdfs.some((a) => (a.path ?? "").startsWith("attachments:"))) linkedUnresolved++;
 	}
+	return { linkedUnresolved };
 }
 
 export function isPdf(a: ZoteroAttachment): boolean {

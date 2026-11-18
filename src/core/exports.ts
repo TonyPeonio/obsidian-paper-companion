@@ -7,8 +7,21 @@ import { creatorName, yearOf } from "./zotero";
 
 type Json = Record<string, unknown>;
 
+/** Why an export file could not be used, with what to do about it. */
+export function explainExportError(path: string, err: unknown): string {
+	const code = typeof err === "object" && err !== null && "code" in err && typeof err.code === "string" ? err.code : "";
+	const message = err instanceof Error ? err.message : String(err);
+	const fix = 'Check "Export file" in the plugin settings, or start Zotero and sync again.';
+	if (code === "ENOENT") return `Zotero is not reachable and there is no export file at ${path}. ${fix}`;
+	if (code === "EISDIR") return `Zotero is not reachable and the export file setting points at a folder (${path}), not a file. ${fix}`;
+	if (code === "EACCES" || code === "EPERM") return `Zotero is not reachable and the export file at ${path} cannot be read (permission denied). ${fix}`;
+	if (err instanceof SyntaxError) return `The export file at ${path} is not valid JSON (${message}). Export the library again as CSL JSON or Better BibTeX JSON.`;
+	return `The export file at ${path} could not be used: ${message} Export the library as CSL JSON or Better BibTeX JSON.`;
+}
+
 export function parseExport(text: string): PaperItem[] {
-	const json = JSON.parse(text) as unknown;
+	// A file saved by a Windows editor may start with a byte-order mark, which JSON.parse rejects.
+	const json = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as unknown;
 	if (Array.isArray(json)) return json.map((row) => fromCsl(row as Json)).filter((x): x is PaperItem => x !== null);
 	if (json && typeof json === "object" && Array.isArray((json as Json).items)) {
 		return ((json as Json).items as Json[]).map(fromBetterBibTeX).filter((x): x is PaperItem => x !== null);

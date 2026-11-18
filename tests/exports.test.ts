@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseExport } from "../src/core/exports";
+import { explainExportError, parseExport } from "../src/core/exports";
 
 describe("parseExport", () => {
 	it("reads CSL JSON", () => {
@@ -28,5 +28,31 @@ describe("parseExport", () => {
 
 	it("rejects other JSON", () => {
 		expect(() => parseExport('{"hello": 1}')).toThrow(/CSL-JSON array or a Better BibTeX JSON/);
+	});
+
+	it("reads a file that starts with a byte-order mark", () => {
+		expect(parseExport(`${String.fromCharCode(0xfeff)}[{"id": "a2020", "type": "book", "title": "T"}]`)).toHaveLength(1);
+	});
+});
+
+describe("explainExportError", () => {
+	it("says where the file was looked for and what to do, for each way it can fail", () => {
+		const missing = Object.assign(new Error("ENOENT: no such file or directory, open 'C:/x/library.json'"), { code: "ENOENT" });
+		expect(explainExportError("C:/x/library.json", missing)).toBe('Zotero is not reachable and there is no export file at C:/x/library.json. Check "Export file" in the plugin settings, or start Zotero and sync again.');
+		expect(explainExportError("C:/x", Object.assign(new Error("EISDIR"), { code: "EISDIR" }))).toMatch(/points at a folder \(C:\/x\)/);
+		let syntax: unknown;
+		try {
+			parseExport("@article{not, json}");
+		} catch (err) {
+			syntax = err;
+		}
+		expect(explainExportError("lib.bib", syntax)).toMatch(/^The export file at lib\.bib is not valid JSON \(.+\)\. Export the library again as CSL JSON or Better BibTeX JSON\.$/);
+		let shape: unknown;
+		try {
+			parseExport('{"hello": 1}');
+		} catch (err) {
+			shape = err;
+		}
+		expect(explainExportError("lib.json", shape)).toBe("The export file at lib.json could not be used: Not a CSL-JSON array or a Better BibTeX JSON export. Export the library as CSL JSON or Better BibTeX JSON.");
 	});
 });

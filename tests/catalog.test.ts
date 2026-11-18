@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authorLabel, emptyCatalog, emptyIndex, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, resolveItemKey, semanticSearchState, type Catalog, type PaperItem } from "../src/core/catalog";
+import { authorLabel, emptyCatalog, emptyIndex, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, resolveItemKey, semanticSearchState, syncSummary, type Catalog, type PaperItem } from "../src/core/catalog";
 
 function item(key: string, title: string, abstract = "", over: Partial<PaperItem> = {}): PaperItem {
 	return { key, version: 1, itemType: "journalArticle", title, creators: ["Lovelace, Ada"], abstract, tags: [], collections: [], ...over };
@@ -102,5 +102,14 @@ describe("semantic search readiness", () => {
 		index.vectors.A = { version: 1, vec: [1, 0, 0] };
 		index.vectors.B = { version: 1, vec: [1, 0] };
 		expect(rankBySimilarity([1, 0], c, index).map((r) => r.item.key)).toEqual(["B"]);
+	});
+});
+
+describe("syncSummary", () => {
+	it("counts papers and PDFs, and names the setting to fix when PDFs could not be located", () => {
+		expect(syncSummary({ count: 120, source: "zotero", withPdf: 97, linkedUnresolved: 0, embedNote: ", 120 embedded for search by meaning" })).toBe("Synced 120 papers from Zotero (97 with a PDF), 120 embedded for search by meaning.");
+		expect(syncSummary({ count: 1, source: "export", withPdf: 0, linkedUnresolved: 0, embedNote: "" })).toBe("Synced 1 paper from the export file (0 with a PDF).");
+		expect(syncSummary({ count: 40, source: "zotero", withPdf: 10, linkedUnresolved: 30, embedNote: "" })).toContain('30 papers have a linked PDF that could not be located: set "Linked attachment base directory"');
+		expect(syncSummary({ count: 40, source: "zotero", withPdf: 0, linkedUnresolved: 0, embedNote: "" })).toContain('No PDF was found: check "Zotero data directory"');
 	});
 });
