@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PaperItem } from "../src/core/catalog";
-import { appendQA, mergeLiteratureNote, noteBaseName, renderLiteratureNote, replaceSection, sectionBody, SECTION_READING } from "../src/core/notes";
+import { appendQA, freshNotePath, hasReadingNotes, hasSection, localDate, mergeLiteratureNote, noteBaseName, renderLiteratureNote, replaceSection, sectionBody, SECTION_READING, tameModelMarkdown } from "../src/core/notes";
 
 const paper: PaperItem = {
 	key: "ABCD1234",
@@ -68,5 +68,70 @@ describe("replaceSection / sectionBody / appendQA", () => {
 		expect(two.match(/## Q&A/g)).toHaveLength(1);
 		expect(sectionBody(two, "Q&A")).toBe("**Q (2026-11-07):** What?\n\n**A:** That [p. 1]\n\n**Q (2026-11-08):** Why?\n\n**A:** Because [p. 3]");
 		expect(two).toContain("## My notes\n\nmine");
+	});
+
+	it("keeps a later answer out of the middle of an earlier one that used headings or code", () => {
+		// The model answered with its own "## " headings and a code block with "# " comments.
+		const answer = "## Summary\nThey use Adam [p. 4]\n\n```python\n# learning rate\nlr = 1e-3\n```\n\n# Caveat\nNone given.";
+		const one = appendQA(note, "How was it trained?", answer, "2026-11-07");
+		expect(one).toContain("**A:** ### Summary\nThey use Adam [p. 4]");
+		expect(one).toContain("```python\n# learning rate\nlr = 1e-3\n```");
+		expect(one).toContain("### Caveat\nNone given.");
+		const two = appendQA(one, "And evaluated?", "On MNIST [p. 6]", "2026-11-08");
+		expect(two.match(/## Q&A/g)).toHaveLength(1);
+		expect(two.endsWith("None given.\n\n**Q (2026-11-08):** And evaluated?\n\n**A:** On MNIST [p. 6]\n")).toBe(true);
+		expect(two).toContain("## My notes\n\nmine");
+	});
+
+	it("does not take a # line inside a code block for the end of a section", () => {
+		const withCode = "## Reading notes\n\n```sh\n# install\n## twice\npip install x\n```\n\nstill reading notes\n\n## My notes\n\nmine\n";
+		expect(sectionBody(withCode, "Reading notes")).toBe("```sh\n# install\n## twice\npip install x\n```\n\nstill reading notes");
+		expect(replaceSection(withCode, SECTION_READING, "new")).toBe("## Reading notes\n\nnew\n\n## My notes\n\nmine\n");
+		// A heading that only appears inside a code block is not the section.
+		expect(hasSection("```\n## Reading notes\n```\n", "Reading notes")).toBe(false);
+		// An unclosed fence above the section does not hide it.
+		expect(replaceSection("```\nnever closed\n\n## Reading notes\n\nold\n", SECTION_READING, "new")).toBe("```\nnever closed\n\n## Reading notes\n\nnew\n");
+	});
+
+	it("works on notes with Windows line endings", () => {
+		const crlf = "# T\r\n\r\n## Reading notes\r\n\r\nold\r\n\r\n## My notes\r\n\r\nmine\r\n";
+		expect(sectionBody(crlf, "Reading notes")).toBe("old");
+		expect(replaceSection(crlf, SECTION_READING, "new")).toBe("# T\r\n\r\n## Reading notes\n\nnew\n\n## My notes\r\n\r\nmine\r\n");
+	});
+});
+
+describe("tameModelMarkdown", () => {
+	it("demotes headings that would end a managed section and leaves the rest alone", () => {
+		expect(tameModelMarkdown("# Title\n## Claim\n### Method\n- a [p. 1]\n#tag stays\n")).toBe("### Title\n### Claim\n### Method\n- a [p. 1]\n#tag stays");
+		expect(tameModelMarkdown("~~~\n# not a heading\n~~~\n## Heading")).toBe("~~~\n# not a heading\n~~~\n### Heading");
+	});
+
+	it("closes a code fence the model left open, so it cannot swallow the sections below", () => {
+		expect(tameModelMarkdown("See:\n````python\nx = 1")).toBe("See:\n````python\nx = 1\n````");
+		expect(tameModelMarkdown("```\na\n```")).toBe("```\na\n```");
+	});
+});
+
+describe("hasReadingNotes", () => {
+	it("is false for a missing, empty or placeholder section and true once there is text", () => {
+		expect(hasReadingNotes("# T\n")).toBe(false);
+		expect(hasReadingNotes("## Reading notes\n\n## My notes\n")).toBe(false);
+		expect(hasReadingNotes(renderLiteratureNote(paper))).toBe(false);
+		expect(hasReadingNotes(replaceSection(renderLiteratureNote(paper), SECTION_READING, "### Claim\n- x [p. 1]"))).toBe(true);
+	});
+});
+
+describe("localDate / freshNotePath", () => {
+	it("formats the date in local time, not UTC", () => {
+		// 23:30 local on the 17th is the 18th in UTC for anyone west of Greenwich.
+		expect(localDate(new Date(2026, 10, 17, 23, 30))).toBe("2026-11-17");
+		expect(localDate(new Date(2026, 0, 5, 0, 10))).toBe("2026-01-05");
+	});
+
+	it("never returns the path of an existing note", () => {
+		const taken = new Set(["Papers/Quotes/How is attention defined.md", "Papers/Quotes/How is attention defined 2.md"]);
+		expect(freshNotePath("Papers/Quotes", "New question", (p) => taken.has(p))).toBe("Papers/Quotes/New question.md");
+		expect(freshNotePath("Papers/Quotes", "How is attention defined", (p) => taken.has(p))).toBe("Papers/Quotes/How is attention defined 3.md");
+		expect(freshNotePath("", "Root", () => false)).toBe("Root.md");
 	});
 });

@@ -4,7 +4,7 @@ import { homedir } from "os";
 import { emptyCatalog, emptyIndex, embedText, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, type Catalog, type PaperIndex, type PaperItem, type Ranked } from "./core/catalog";
 import { parseExport } from "./core/exports";
 import type { HttpRequest } from "./core/http";
-import { appendQA, mergeLiteratureNote, noteBaseName, renderLiteratureNote, replaceSection, SECTION_READING, splitFrontmatter } from "./core/notes";
+import { appendQA, freshNotePath, localDate, mergeLiteratureNote, noteBaseName, renderLiteratureNote, replaceSection, SECTION_READING, splitFrontmatter, tameModelMarkdown } from "./core/notes";
 import { OllamaClient, OllamaError } from "./core/ollama";
 import { readPdfPages, type PdfJsLike } from "./core/pdf";
 import { askMessages, budgetPages, hasPageCitations, readingNotesMessages } from "./core/reading";
@@ -364,10 +364,11 @@ export default class PaperCompanionPlugin extends Plugin {
 	private async writeQuoteSearch(question: string, hits: QuoteHit[], total: number): Promise<void> {
 		const folder = normalizePath(`${this.settings.notesFolder}/Quotes`);
 		if (!this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
-		const path = normalizePath(`${folder}/${quoteSearchFileName(question)}.md`);
+		// Asking the same question again gets its own note ("… 2.md"): the earlier one may hold
+		// the user's own remarks by now, and is never replaced.
+		const path = freshNotePath(folder, quoteSearchFileName(question), (p) => this.app.vault.getAbstractFileByPath(p) !== null);
 		const content = renderQuoteSearch(question, hits, { model: this.settings.chatModel, date: today(), libraryLabel: `${total} papers` });
-		const existing = this.app.vault.getAbstractFileByPath(path);
-		const file = existing instanceof TFile ? (await this.app.vault.modify(existing, content), existing) : await this.app.vault.create(path, content);
+		const file = await this.app.vault.create(path, content);
 		await this.app.workspace.getLeaf(false).openFile(file);
 		const found = hits.filter((h) => h.quotes.length).length;
 		new Notice(found ? `Quotes from ${found} of ${hits.length} papers written to ${path}.` : `No relevant passage in the ${hits.length} papers read; the note lists what was tried.`, 10000);
@@ -400,8 +401,8 @@ export default class PaperCompanionPlugin extends Plugin {
 				return;
 			}
 			const footer = `_Written by ${this.settings.chatModel} from ${budget.pagesIncluded.length} of ${extracted.numPages} pages on ${today()}${budget.truncated ? "; pages were sampled to fit the context window" : ""}._`;
-			const current = await this.app.vault.read(file);
-			await this.app.vault.modify(file, replaceSection(current, SECTION_READING, `${text.trim()}\n\n${footer}`));
+			// vault.process reads and writes in one step, so text typed while the model was working is kept.
+			await this.app.vault.process(file, (current) => replaceSection(current, SECTION_READING, `${tameModelMarkdown(text)}\n\n${footer}`));
 			new Notice(hasPageCitations(text) ? "Reading notes written." : "Reading notes written, but the model did not cite pages; try a larger model.", 8000);
 		} catch (err) {
 			notice.hide();
@@ -429,8 +430,7 @@ export default class PaperCompanionPlugin extends Plugin {
 				keep_alive: "10m",
 			});
 			notice.hide();
-			const current = await this.app.vault.read(file);
-			await this.app.vault.modify(file, appendQA(current, question, answer || "_No answer._", today()));
+			await this.app.vault.process(file, (current) => appendQA(current, question, answer || "_No answer._", today()));
 			new Notice("Answer added under Q&A.");
 		} catch (err) {
 			notice.hide();
@@ -446,7 +446,7 @@ export function expandHome(p: string): string {
 }
 
 function today(): string {
-	return new Date().toISOString().slice(0, 10);
+	return localDate(new Date());
 }
 
 export type { ZoteroError };

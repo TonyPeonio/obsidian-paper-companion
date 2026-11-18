@@ -123,41 +123,125 @@ export function mergeLiteratureNote(existing: string, item: PaperItem): string {
 	return out === existing ? existing : out;
 }
 
+/** Tracks whether a line sits inside a fenced code block (``` or ~~~), line by line. */
+function fenceTracker(): (line: string) => boolean {
+	let open: { ch: string; len: number } | null = null;
+	return (line) => {
+		const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+		if (!m) return open !== null;
+		if (!open) {
+			open = { ch: m[1][0], len: m[1].length };
+			return true;
+		}
+		if (m[1][0] === open.ch && m[1].length >= open.len && m[2].trim() === "") open = null;
+		return true;
+	};
+}
+
+interface SectionRange {
+	/** Offset just after the heading line's text (before its line break). */
+	bodyStart: number;
+	/** Offset of the next `# ` or `## ` heading, or the end of the note. */
+	end: number;
+}
+
+/**
+ * Where the body under `## heading` lies. A `#` line inside a fenced code block (a Python
+ * comment in an answer, say) is not a heading, so it neither starts nor ends a section.
+ */
+function sectionRange(content: string, heading: string, respectFences = true): SectionRange | null {
+	const want = `## ${heading}`;
+	const inFence = respectFences ? fenceTracker() : () => false;
+	let bodyStart = -1;
+	let pos = 0;
+	for (;;) {
+		const nl = content.indexOf("\n", pos);
+		const raw = content.slice(pos, nl < 0 ? content.length : nl);
+		const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+		if (!inFence(line)) {
+			if (bodyStart >= 0) {
+				if (/^#{1,2} /.test(line)) return { bodyStart, end: pos };
+			} else if (line.replace(/[ \t]+$/, "") === want) bodyStart = pos + line.length;
+		}
+		if (nl < 0) break;
+		pos = nl + 1;
+	}
+	if (bodyStart >= 0) return { bodyStart, end: content.length };
+	// A note whose last code fence is never closed: fall back to the plain reading rather
+	// than report the section missing and append a second one.
+	return respectFences && inFence("") ? sectionRange(content, heading, false) : null;
+}
+
 export function hasSection(content: string, heading: string): boolean {
-	return new RegExp(`^## ${escapeRegExp(heading)}[ \\t]*$`, "m").test(content);
+	return sectionRange(content, heading) !== null;
 }
 
 /** The body under `## heading` (to the next `## ` or `# `), or null. */
 export function sectionBody(content: string, heading: string): string | null {
-	const re = new RegExp(`^## ${escapeRegExp(heading)}[ \\t]*$`, "m");
-	const m = re.exec(content);
-	if (!m) return null;
-	const start = m.index + m[0].length;
-	const rest = content.slice(start);
-	const next = /^#{1,2} /m.exec(rest);
-	return (next ? rest.slice(0, next.index) : rest).trim();
+	const range = sectionRange(content, heading);
+	return range ? content.slice(range.bodyStart, range.end).trim() : null;
 }
 
 /** Replaces the body under `## heading`, appending the section when it is missing. */
 export function replaceSection(content: string, heading: string, body: string): string {
-	const re = new RegExp(`^## ${escapeRegExp(heading)}[ \\t]*$`, "m");
-	const m = re.exec(content);
+	const range = sectionRange(content, heading);
 	const text = body.trim();
-	if (!m) return `${content.replace(/\s+$/, "")}\n\n## ${heading}\n\n${text}\n`;
-	const start = m.index + m[0].length;
-	const rest = content.slice(start);
-	const next = /^#{1,2} /m.exec(rest);
-	const after = next ? rest.slice(next.index) : "";
-	return `${content.slice(0, start)}\n\n${text}\n${after ? `\n${after}` : ""}`;
+	if (!range) return `${content.replace(/\s+$/, "")}\n\n## ${heading}\n\n${text}\n`;
+	const after = content.slice(range.end);
+	return `${content.slice(0, range.bodyStart)}\n\n${text}\n${after ? `\n${after}` : ""}`;
+}
+
+/**
+ * Makes a model's markdown safe to put inside a managed section. A `# ` or `## ` line would
+ * end the section as far as the next write is concerned (the next answer would land in the
+ * middle of this one), so those become `###`; a code fence the model never closed would
+ * swallow the user's sections below it, so it is closed.
+ */
+export function tameModelMarkdown(text: string): string {
+	const inFence = fenceTracker();
+	let opener = "```";
+	let open = false;
+	const lines = text
+		.trim()
+		.split(/\r?\n/)
+		.map((line) => {
+			const fenced = inFence(line);
+			if (fenced && !open) opener = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? opener;
+			// A plain line reports the state the tracker is left in after this line.
+			open = inFence("");
+			return fenced ? line : line.replace(/^#{1,2}(?=\s)/, "###");
+		});
+	if (open) lines.push(opener);
+	return lines.join("\n");
+}
+
+/** True when the *Reading notes* section holds text other than the plugin's placeholder. */
+export function hasReadingNotes(content: string): boolean {
+	const body = sectionBody(content, SECTION_READING);
+	return body !== null && body !== "" && body !== READING_PLACEHOLDER;
 }
 
 export function appendQA(content: string, question: string, answer: string, date: string): string {
-	const entry = `**Q (${date}):** ${question.trim()}\n\n**A:** ${answer.trim()}`;
+	const entry = `**Q (${date}):** ${question.replace(/\s+/g, " ").trim()}\n\n**A:** ${tameModelMarkdown(answer)}`;
 	if (!hasSection(content, SECTION_QA)) return `${content.replace(/\s+$/, "")}\n\n## ${SECTION_QA}\n\n${entry}\n`;
 	const current = sectionBody(content, SECTION_QA) ?? "";
 	return replaceSection(content, SECTION_QA, current ? `${current}\n\n${entry}` : entry);
 }
 
-function escapeRegExp(s: string): string {
-	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** YYYY-MM-DD in the user's own time zone (an ISO string is UTC: the wrong day every evening west of Greenwich). */
+export function localDate(d: Date): string {
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * A path in `folder` for a new note called `base` that does not replace an existing file:
+ * "base.md", then "base 2.md", "base 3.md", …
+ */
+export function freshNotePath(folder: string, base: string, exists: (path: string) => boolean): string {
+	const dir = folder ? `${folder}/` : "";
+	for (let n = 1; ; n++) {
+		const path = `${dir}${base}${n === 1 ? "" : ` ${n}`}.md`;
+		if (!exists(path)) return path;
+	}
 }
