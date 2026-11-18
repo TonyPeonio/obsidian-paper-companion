@@ -160,6 +160,11 @@ function fenceTracker(): (line: string) => boolean {
 	};
 }
 
+/** The heading lines the plugin writes itself; it never writes one inside a code block. */
+const SECTION_HEADINGS = new Set([SECTION_ABSTRACT, SECTION_READING, SECTION_MY_NOTES, SECTION_QA].map((h) => `## ${h}`));
+/** Those of them under which model text is written. */
+const MODEL_HEADINGS = new Set([SECTION_READING, SECTION_QA].map((h) => `## ${h}`));
+
 interface SectionRange {
 	/** Offset just after the heading line's text (before its line break). */
 	bodyStart: number;
@@ -175,29 +180,49 @@ interface SectionRange {
  * every heading counts. Otherwise the section holding it would run to the end of the note and
  * replacing it would delete the user's sections below, and a section below it would be
  * reported missing and appended a second time.
+ *
+ * A fence left open in model text does not always stay open to the end of the note: markdown
+ * closes it at the next bare fence line, which may be the start or end of a code block far
+ * below (the user's own under My notes, or one in an answer under Q&A). The "code block" then
+ * covers the headings in between. So a fence that opens under a heading the model writes under
+ * and holds one of the plugin's own section headings is not a code block either: its opening
+ * line is read as plain text (`notFences`) and the fences after it pair up afresh.
  */
-function sectionRange(content: string, heading: string, plainFrom = Infinity): SectionRange | null {
+function sectionRange(content: string, heading: string, plainFrom = Infinity, notFences: number[] = []): SectionRange | null {
 	const want = `## ${heading}`;
 	const inFence = fenceTracker();
 	let bodyStart = -1;
 	/** Offset of the line that opened the fence still open, or -1. */
 	let openedAt = -1;
+	/** Whether the last heading outside code is one the model writes under. */
+	let underModelHeading = false;
+	/** The same, at the line that opened the fence still open. */
+	let openedUnderModelHeading = false;
 	let pos = 0;
 	for (;;) {
 		const nl = content.indexOf("\n", pos);
 		const raw = content.slice(pos, nl < 0 ? content.length : nl);
 		const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-		if (pos < plainFrom && inFence(line)) {
-			if (openedAt < 0) openedAt = pos;
+		const bare = line.replace(/[ \t]+$/, "");
+		if (pos < plainFrom && !notFences.includes(pos) && inFence(line)) {
+			if (openedAt < 0) {
+				openedAt = pos;
+				openedUnderModelHeading = underModelHeading;
+			}
 			// A plain line reports the state the tracker is left in after this line.
 			else if (!inFence("")) openedAt = -1;
-		} else if (bodyStart >= 0) {
-			if (/^#{1,2} /.test(line)) return { bodyStart, end: pos };
-		} else if (line.replace(/[ \t]+$/, "") === want) bodyStart = pos + line.length;
+			else if (openedUnderModelHeading && SECTION_HEADINGS.has(bare)) return sectionRange(content, heading, plainFrom, [...notFences, openedAt]);
+		} else {
+			const isHeading = /^#{1,2} /.test(line);
+			if (isHeading) underModelHeading = MODEL_HEADINGS.has(bare);
+			if (bodyStart >= 0) {
+				if (isHeading) return { bodyStart, end: pos };
+			} else if (bare === want) bodyStart = pos + line.length;
+		}
 		if (nl < 0) break;
 		pos = nl + 1;
 	}
-	if (openedAt >= 0) return sectionRange(content, heading, openedAt);
+	if (openedAt >= 0) return sectionRange(content, heading, openedAt, notFences);
 	return bodyStart >= 0 ? { bodyStart, end: content.length } : null;
 }
 

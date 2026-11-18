@@ -150,6 +150,31 @@ describe("replaceSection / sectionBody / appendQA", () => {
 		expect(sectionBody(mixed, "My notes")).toBe("```\nopen");
 	});
 
+	it("does not take the user's sections for code when a fence left open in the reading notes meets a later code block", () => {
+		// Reading notes written by 0.1.2 that end inside a code block, the user's notes below them,
+		// and a complete code block of the user's own further down. Markdown pairs the fence that
+		// was left open with the next bare ``` line, so "## My notes" sits inside "code" and the
+		// fence counts as closed.
+		const legacy = "## Reading notes\n\n### Method\n```python\nx = 1\n\n## My notes\n\nmine, keep\n\n```sh\npip install x\n```\n\nmore of mine\n";
+		expect(sectionBody(legacy, "Reading notes")).toBe("### Method\n```python\nx = 1");
+		expect(replaceSection(legacy, SECTION_READING, "new")).toBe("## Reading notes\n\nnew\n\n## My notes\n\nmine, keep\n\n```sh\npip install x\n```\n\nmore of mine\n");
+		// My notes is still found, so opening the note does not append a second one.
+		expect(hasSection(legacy, "My notes")).toBe(true);
+		expect(sectionBody(legacy, "My notes")).toBe("mine, keep\n\n```sh\npip install x\n```\n\nmore of mine");
+
+		// The same with the later code block in an answer under Q&A: no fence typed by the user at all.
+		const withQa = "## Reading notes\n\n```\nx = 1\n\n## My notes\n\nmine, keep\n\n## Q&A\n\n**Q (2026-11-01):** a\n\n**A:** run\n```\n# a comment\nmake\n```\nand wait.\n";
+		const below = "## My notes\n\nmine, keep\n\n## Q&A\n\n**Q (2026-11-01):** a\n\n**A:** run\n```\n# a comment\nmake\n```\nand wait.\n";
+		expect(replaceSection(withQa, SECTION_READING, "new")).toBe(`## Reading notes\n\nnew\n\n${below}`);
+		const asked = appendQA(withQa, "b", "c", "2026-11-17");
+		expect(asked.match(/## Q&A/g)).toHaveLength(1);
+		expect(asked.endsWith(`${below}\n**Q (2026-11-17):** b\n\n**A:** c\n`)).toBe(true);
+
+		// A code block of the user's own that shows these headings is still a code block.
+		expect(hasSection("## My notes\n\n```\n## Reading notes\n\n## Q&A\n```\n", "Reading notes")).toBe(false);
+		expect(sectionBody("## My notes\n\n```\n## Q&A\n```\nmine\n", "My notes")).toBe("```\n## Q&A\n```\nmine");
+	});
+
 	it("does not take a line of inline code for the start of a code block", () => {
 		// "```x``` …" on one line is inline code (a backtick fence cannot have a backtick after it).
 		const inline = "## Reading notes\n\n```pip install x``` installs it\n\n## My notes\n\nmine\n\n```\ncode\n```\n";
