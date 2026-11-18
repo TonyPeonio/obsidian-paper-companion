@@ -70,6 +70,8 @@ export interface QuoteSearchMeta {
 	date: string;
 	/** How many papers were ranked before the top ones were read. */
 	libraryLabel: string;
+	/** How they were ranked; "meaning" when not given. Keywords are the fallback when the library is not embedded. */
+	rankedBy?: "meaning" | "keywords";
 }
 
 export function renderQuoteSearch(question: string, hits: QuoteHit[], meta: QuoteSearchMeta): string {
@@ -78,7 +80,7 @@ export function renderQuoteSearch(question: string, hits: QuoteHit[], meta: Quot
 	lines.push(`# ${question.trim()}`, "");
 	const found = hits.filter((h) => h.quotes.length > 0);
 	lines.push(
-		`_${found.length} of the ${hits.length} papers read had a relevant passage (${meta.libraryLabel}, ranked by meaning; read with ${meta.model} on ${meta.date}). Quotes are copied from the PDFs by a model: check the page before you cite one._`,
+		`_${found.length} of the ${hits.length} papers read had a relevant passage (${meta.libraryLabel}, ranked by ${meta.rankedBy ?? "meaning"}; read with ${meta.model} on ${meta.date}). Quotes are copied from the PDFs by a model: check the page before you cite one._`,
 		"",
 	);
 	for (const hit of [...found, ...hits.filter((h) => h.quotes.length === 0)]) {

@@ -300,18 +300,22 @@ export default class PaperCompanionPlugin extends Plugin {
 
 	async openLiteratureNote(item: PaperItem): Promise<TFile | null> {
 		const { file, path } = this.noteFor(item);
-		let target = file;
-		if (target) {
-			const before = await this.app.vault.read(target);
-			const after = mergeLiteratureNote(before, item);
-			if (after !== before) await this.app.vault.modify(target, after);
-		} else {
-			const folder = normalizePath(this.settings.notesFolder);
-			if (folder && !this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
-			target = await this.app.vault.create(path, renderLiteratureNote(item));
+		try {
+			let target = file;
+			if (target) {
+				// One atomic read-and-write; a note that needs nothing comes back byte for byte.
+				await this.app.vault.process(target, (before) => mergeLiteratureNote(before, item));
+			} else {
+				const folder = normalizePath(this.settings.notesFolder);
+				if (folder && !this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
+				target = await this.app.vault.create(path, renderLiteratureNote(item));
+			}
+			await this.app.workspace.getLeaf(false).openFile(target);
+			return target;
+		} catch (err) {
+			new Notice(`Could not open the literature note at ${path}: ${(err as Error).message}. Check "Literature notes folder" in the plugin settings.`, 12000);
+			return null;
 		}
-		await this.app.workspace.getLeaf(false).openFile(target);
-		return target;
 	}
 
 	// ---------------------------------------------------------------- reading
@@ -351,13 +355,20 @@ export default class PaperCompanionPlugin extends Plugin {
 			new Notice("The library is empty. Run \"Sync Zotero library\" first.", 8000);
 			return;
 		}
-		const modal = new QuestionModal(this.app, `Ranks your ${total} papers by meaning, reads the top ${this.settings.quoteSearchPapers} PDFs and collects the passages that answer the question, with page numbers.`, "Find quotes across papers", "How is attention defined, in their own words?");
+		const state = this.searchState();
+		const how = state.ready ? "by meaning" : `by keywords (${state.reason})`;
+		const modal = new QuestionModal(this.app, `Ranks your ${total} papers ${how}, reads the top ${this.settings.quoteSearchPapers} PDFs and collects the passages that answer the question, with page numbers.`, "Find quotes across papers", "How is attention defined, in their own words?");
 		modal.open();
 		const question = await modal.result;
 		if (!question) return;
-		const ranked = (await this.rank(question, Math.max(this.settings.quoteSearchPapers * 3, 10))).filter((r) => r.item.pdfPath).slice(0, this.settings.quoteSearchPapers);
+		const candidates = await this.rank(question, Math.max(this.settings.quoteSearchPapers * 3, 10));
+		if (candidates.length === 0) {
+			new Notice("No paper shares a word with the question. Use words from the titles or abstracts, or sync with Ollama running to rank by meaning.", 12000);
+			return;
+		}
+		const ranked = candidates.filter((r) => r.item.pdfPath).slice(0, this.settings.quoteSearchPapers);
 		if (ranked.length === 0) {
-			new Notice("No ranked paper has a PDF the plugin can read. Attach PDFs in Zotero and sync again.", 10000);
+			new Notice(`None of the ${candidates.length} best-matching papers has a PDF the plugin could locate. Attach PDFs in Zotero, check "Zotero data directory" in the plugin settings, and sync again.`, 12000);
 			return;
 		}
 		const notice = new Notice("", 0);
@@ -365,7 +376,7 @@ export default class PaperCompanionPlugin extends Plugin {
 		const think = this.settings.thinking === "auto" ? undefined : this.settings.thinking === "on";
 		try {
 			await this.collectQuotes(ranked, question, think, hits, notice);
-			await this.writeQuoteSearch(question, hits, total);
+			await this.writeQuoteSearch(question, hits, total, ranked[0].by === "semantic" ? "meaning" : "keywords");
 		} catch (err) {
 			// Whatever went wrong (a folder that cannot be created, a name that is taken by a
 			// folder), say so: a quote search takes minutes and must not end in silence.
@@ -400,13 +411,13 @@ export default class PaperCompanionPlugin extends Plugin {
 		}
 	}
 
-	private async writeQuoteSearch(question: string, hits: QuoteHit[], total: number): Promise<void> {
+	private async writeQuoteSearch(question: string, hits: QuoteHit[], total: number, rankedBy: "meaning" | "keywords"): Promise<void> {
 		const folder = normalizePath(`${this.settings.notesFolder}/Quotes`);
 		if (!this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
 		// Asking the same question again gets its own note ("… 2.md"): the earlier one may hold
 		// the user's own remarks by now, and is never replaced.
 		const path = freshNotePath(folder, quoteSearchFileName(question), (p) => this.app.vault.getAbstractFileByPath(p) !== null);
-		const content = renderQuoteSearch(question, hits, { model: this.settings.chatModel, date: today(), libraryLabel: `${total} papers` });
+		const content = renderQuoteSearch(question, hits, { model: this.settings.chatModel, date: today(), libraryLabel: `${total} papers`, rankedBy });
 		const file = await this.app.vault.create(path, content);
 		await this.app.workspace.getLeaf(false).openFile(file);
 		const found = hits.filter((h) => h.quotes.length).length;

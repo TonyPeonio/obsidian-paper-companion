@@ -76,6 +76,12 @@ describe("renderQuoteSearch and the file name", () => {
 		expect(md).toContain('> "An attention function can be described as mapping a query and a set of key-value pairs to an output."\n> — [[Papers/Vaswani 2017 Other]], p. 3');
 		expect(md).toContain("_No relevant passage in the 10 of 15 pages read._");
 		expect(md).toContain("_Could not read this paper: no PDF_");
+		expect(md).toContain("(41 papers, ranked by meaning; read with qwen3.5:9b on 2026-11-07)");
+	});
+
+	it("says so when the papers were ranked by keywords because the library is not embedded", () => {
+		const md = renderQuoteSearch("What is attention?", [{ item, noteLink: "Papers/a", quotes: [], pagesSeen: 3, numPages: 3 }], { model: "m", date: "2026-11-17", libraryLabel: "41 papers", rankedBy: "keywords" });
+		expect(md).toContain("(41 papers, ranked by keywords; read with m on 2026-11-17)");
 	});
 
 	it("turns the question into a safe, bounded file name", () => {
