@@ -74,11 +74,46 @@ export interface Ranked {
 	by: "semantic" | "keyword";
 }
 
+/**
+ * The catalog key of the paper a note's frontmatter names, or undefined when the catalog has
+ * no such paper. `zotero_key` wins when the catalog knows it. Otherwise the same paper may be
+ * listed under another key: a Better BibTeX export prefixes Zotero's key with "bbt:", so a
+ * note made while syncing from Zotero must still match after a sync from the export file, and
+ * the other way round. Failing that, the citation key decides (`citekey` is what the Zotero
+ * Integration plugin writes, `citation_key` what this plugin writes).
+ */
+export function resolveItemKey(frontmatter: Record<string, unknown> | null | undefined, catalog: Catalog): string | undefined {
+	if (!frontmatter) return undefined;
+	const key = typeof frontmatter.zotero_key === "string" ? frontmatter.zotero_key.trim() : "";
+	if (key) {
+		if (catalog.items[key]) return key;
+		const other = key.startsWith("bbt:") ? key.slice(4) : `bbt:${key}`;
+		if (catalog.items[other]) return other;
+	}
+	const citekey = [frontmatter.citekey, frontmatter.citation_key].find((v): v is string => typeof v === "string" && v.trim() !== "")?.trim();
+	if (!citekey) return undefined;
+	return Object.values(catalog.items).find((item) => item.citationKey === citekey)?.key;
+}
+
+/**
+ * Whether a query can be ranked by meaning, and if not, why, as a clause for the search box.
+ * Vectors made by one embedding model cannot be compared with a query embedded by another.
+ */
+export function semanticSearchState(catalog: Catalog, index: PaperIndex, model: string): { ready: boolean; reason: string } {
+	const total = Object.keys(catalog.items).length;
+	const embedded = Object.keys(index.vectors).filter((k) => catalog.items[k]).length;
+	if (index.model !== model && embedded > 0) return { ready: false, reason: `the embedding model changed to ${model}; sync to search by meaning again` };
+	if (embedded === 0) return { ready: false, reason: `no paper is embedded yet; sync with Ollama running (ollama pull ${model}) to search by meaning` };
+	if (embedded < total) return { ready: true, reason: `${embedded} of ${total} papers are embedded; sync to finish` };
+	return { ready: true, reason: "" };
+}
+
 export function rankBySimilarity(queryVec: number[], catalog: Catalog, index: PaperIndex, limit = 20): Ranked[] {
 	const out: Ranked[] = [];
 	for (const item of Object.values(catalog.items)) {
 		const v = index.vectors[item.key];
-		if (!v) continue;
+		// A vector of another length came from another model; its cosine would be noise.
+		if (!v || v.vec.length !== queryVec.length) continue;
 		out.push({ item, score: cosine(queryVec, v.vec), by: "semantic" });
 	}
 	return out.sort((a, b) => b.score - a.score).slice(0, limit);

@@ -82,11 +82,24 @@ export function renderLiteratureNote(item: PaperItem): string {
 	].join("\n");
 }
 
-/** Splits a note into its leading frontmatter block (without the fences) and body. */
+/** Splits a note into its leading frontmatter block (without the fences) and body. An empty block ("---\n---") counts. */
 export function splitFrontmatter(content: string): { frontmatter: string | null; body: string } {
-	const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+	const m = /^---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(content);
 	if (!m) return { frontmatter: null, body: content };
-	return { frontmatter: m[1], body: content.slice(m[0].length) };
+	return { frontmatter: m[1] ?? "", body: content.slice(m[0].length) };
+}
+
+/**
+ * PDF paths to try for a note, in order, without repeats: the note's own `pdf` field first
+ * (the user may have pointed it somewhere), then the path from the last sync.
+ */
+export function pdfCandidates(notePdf: unknown, catalogPdf: string | undefined): string[] {
+	const out: string[] = [];
+	for (const p of [notePdf, catalogPdf]) {
+		const t = typeof p === "string" ? p.trim() : "";
+		if (t && !out.includes(t)) out.push(t);
+	}
+	return out;
 }
 
 /** Top-level keys of a frontmatter block. */
@@ -106,21 +119,28 @@ export function frontmatterKeys(block: string): Set<string> {
 export function mergeLiteratureNote(existing: string, item: PaperItem): string {
 	const { frontmatter, body } = splitFrontmatter(existing);
 	const wanted = frontmatterFor(item);
-	let fmBlock: string;
+	const have = frontmatter === null ? new Set<string>() : frontmatterKeys(frontmatter);
+	const missing: Record<string, string | string[]> = {};
+	for (const [k, v] of Object.entries(wanted)) if (!have.has(k)) missing[k] = v;
+	const addKeys = Object.keys(missing).length > 0;
+	const addReading = !hasSection(body, SECTION_READING);
+	const addMyNotes = !hasSection(body, SECTION_MY_NOTES);
+	// Nothing to add: the note is returned byte for byte (its line endings and spacing are the user's).
+	if (frontmatter !== null && !addKeys && !addReading && !addMyNotes) return existing;
+
+	let head: string;
 	if (frontmatter === null) {
-		fmBlock = renderFrontmatter(wanted);
+		head = `${renderFrontmatter(wanted)}\n${/^\r?\n/.test(body) ? "" : "\n"}`;
+	} else if (!addKeys) {
+		head = existing.slice(0, existing.length - body.length);
 	} else {
-		const have = frontmatterKeys(frontmatter);
-		const missing: Record<string, string | string[]> = {};
-		for (const [k, v] of Object.entries(wanted)) if (!have.has(k)) missing[k] = v;
-		const extra = Object.keys(missing).length ? renderFrontmatter(missing).split("\n").slice(1, -1).join("\n") : "";
-		fmBlock = `---\n${frontmatter}${extra ? `\n${extra}` : ""}\n---`;
+		const extra = renderFrontmatter(missing).split("\n").slice(1, -1).join("\n");
+		head = `---\n${[frontmatter, extra].filter(Boolean).join("\n")}\n---\n`;
 	}
 	let newBody = body;
-	if (!hasSection(newBody, SECTION_READING)) newBody = `${newBody.replace(/\s+$/, "")}\n\n## ${SECTION_READING}\n\n${READING_PLACEHOLDER}\n`;
-	if (!hasSection(newBody, SECTION_MY_NOTES)) newBody = `${newBody.replace(/\s+$/, "")}\n\n## ${SECTION_MY_NOTES}\n\n`;
-	const out = `${fmBlock}\n${newBody.startsWith("\n") ? "" : "\n"}${newBody}`;
-	return out === existing ? existing : out;
+	if (addReading) newBody = `${newBody.replace(/\s+$/, "")}\n\n## ${SECTION_READING}\n\n${READING_PLACEHOLDER}\n`;
+	if (addMyNotes) newBody = `${newBody.replace(/\s+$/, "")}\n\n## ${SECTION_MY_NOTES}\n\n`;
+	return `${head}${newBody}`;
 }
 
 /** Tracks whether a line sits inside a fenced code block (``` or ~~~), line by line. */

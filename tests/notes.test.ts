@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PaperItem } from "../src/core/catalog";
-import { appendQA, freshNotePath, hasReadingNotes, hasSection, localDate, mergeLiteratureNote, noteBaseName, renderLiteratureNote, replaceSection, sectionBody, SECTION_READING, tameModelMarkdown } from "../src/core/notes";
+import { appendQA, freshNotePath, hasReadingNotes, hasSection, localDate, mergeLiteratureNote, noteBaseName, pdfCandidates, renderLiteratureNote, replaceSection, sectionBody, SECTION_READING, tameModelMarkdown } from "../src/core/notes";
 
 const paper: PaperItem = {
 	key: "ABCD1234",
@@ -47,6 +47,47 @@ describe("renderLiteratureNote / mergeLiteratureNote", () => {
 		expect(merged).toContain("## Reading notes");
 		expect(merged.indexOf("## My notes")).toBeLessThan(merged.indexOf("## Reading notes"));
 		expect(mergeLiteratureNote(merged, { ...paper, citationKey: "lov43" })).toBe(merged);
+	});
+});
+
+describe("mergeLiteratureNote on notes that were not written by this plugin", () => {
+	const complete = { ...paper, citationKey: "lov43" };
+	const keys = 'title: "t"\ntype: "paper"\nauthors: [a]\nyear: 1843\ndoi: x\nzotero_key: "ABCD1234"\ncitation_key: lov43\ntags: [x]\npdf: p';
+
+	it("returns a complete note byte for byte, whatever its line endings and spacing", () => {
+		const tight = `---\n${keys}\n---\n# No blank line after the frontmatter\n## Reading notes\nmine\n## My notes\n`;
+		expect(mergeLiteratureNote(tight, complete)).toBe(tight);
+		const crlf = tight.replace(/\n/g, "\r\n");
+		expect(mergeLiteratureNote(crlf, complete)).toBe(crlf);
+	});
+
+	it("adds missing keys inside the existing frontmatter and leaves the body as it was", () => {
+		const note = '---\ncitekey: lov43\n---\n# Imported by Zotero Integration\n\n> a highlight\n\n## Reading notes\n\n## My notes\n';
+		const merged = mergeLiteratureNote(note, complete);
+		expect(merged.startsWith('---\ncitekey: lov43\ntitle: "Notes on the Analytical Engine: A Study"\n')).toBe(true);
+		expect(merged.endsWith("---\n# Imported by Zotero Integration\n\n> a highlight\n\n## Reading notes\n\n## My notes\n")).toBe(true);
+		expect(mergeLiteratureNote(merged, complete)).toBe(merged);
+	});
+
+	it("fills an empty frontmatter block instead of stacking a second one on top", () => {
+		const merged = mergeLiteratureNote("---\n---\nbody\n", paper);
+		expect(merged.match(/^---$/gm)).toHaveLength(2);
+		expect(merged.startsWith('---\ntitle: "Notes on the Analytical Engine: A Study"\n')).toBe(true);
+		expect(merged).toContain("---\nbody\n\n## Reading notes");
+	});
+
+	it("gives a note without frontmatter one, keeping every line of its text", () => {
+		const merged = mergeLiteratureNote("My thoughts so far.\n", paper);
+		expect(merged).toMatch(/^---\ntitle: [\s\S]*\n---\n\nMy thoughts so far\.\n\n## Reading notes\n/);
+	});
+});
+
+describe("pdfCandidates", () => {
+	it("tries the note's own pdf field first, then the synced path, once each", () => {
+		expect(pdfCandidates("/old/a.pdf", "/new/a.pdf")).toEqual(["/old/a.pdf", "/new/a.pdf"]);
+		expect(pdfCandidates("/same.pdf", "/same.pdf")).toEqual(["/same.pdf"]);
+		expect(pdfCandidates("", "/new/a.pdf")).toEqual(["/new/a.pdf"]);
+		expect(pdfCandidates(["not", "a string"], undefined)).toEqual([]);
 	});
 });
 

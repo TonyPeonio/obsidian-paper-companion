@@ -1,10 +1,10 @@
-import { Notice, Plugin, TFile, TFolder, loadPdfJs, normalizePath, requestUrl } from "obsidian";
+import { Notice, Plugin, TFile, TFolder, Vault, loadPdfJs, normalizePath, requestUrl } from "obsidian";
 import { readFile } from "fs/promises";
 import { homedir } from "os";
-import { emptyCatalog, emptyIndex, embedText, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, type Catalog, type PaperIndex, type PaperItem, type Ranked } from "./core/catalog";
+import { emptyCatalog, emptyIndex, embedText, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, resolveItemKey, semanticSearchState, type Catalog, type PaperIndex, type PaperItem, type Ranked } from "./core/catalog";
 import { parseExport } from "./core/exports";
 import type { HttpRequest } from "./core/http";
-import { appendQA, freshNotePath, localDate, mergeLiteratureNote, noteBaseName, renderLiteratureNote, replaceSection, SECTION_READING, splitFrontmatter, tameModelMarkdown } from "./core/notes";
+import { appendQA, freshNotePath, localDate, mergeLiteratureNote, noteBaseName, pdfCandidates, renderLiteratureNote, replaceSection, safeFileName, SECTION_READING, splitFrontmatter, tameModelMarkdown } from "./core/notes";
 import { OllamaClient, OllamaError } from "./core/ollama";
 import { readPdfPages, type PdfJsLike } from "./core/pdf";
 import { askMessages, budgetPages, hasPageCitations, readingNotesMessages } from "./core/reading";
@@ -190,13 +190,15 @@ export default class PaperCompanionPlugin extends Plugin {
 				.slice(0, limit)
 				.map((item) => ({ item, score: 0, by: "keyword" as const }));
 		}
-		const hasVectors = Object.keys(this.index.vectors).length > 0;
-		if (hasVectors && q.length >= 4) {
+		// Only against vectors made by the model that embeds the query; otherwise keywords.
+		const model = this.settings.embeddingModel;
+		if (semanticSearchState(this.catalog, this.index, model).ready && q.length >= 4) {
 			try {
-				let vec = this.queryVectors.get(q);
+				const cacheKey = `${model}\n${q}`;
+				let vec = this.queryVectors.get(cacheKey);
 				if (!vec) {
-					[vec] = await this.ollama.embed(this.settings.embeddingModel, [q]);
-					this.queryVectors.set(q, vec);
+					[vec] = await this.ollama.embed(model, [q]);
+					this.queryVectors.set(cacheKey, vec);
 					if (this.queryVectors.size > 200) this.queryVectors.delete(this.queryVectors.keys().next().value as string);
 				}
 				const semantic = rankBySimilarity(vec, this.catalog, this.index, limit);
@@ -234,13 +236,7 @@ export default class PaperCompanionPlugin extends Plugin {
 	// ---------------------------------------------------------------- notes
 
 	private zoteroKeyOf(file: TFile): string | undefined {
-		const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
-		if (typeof fm?.zotero_key === "string") return fm.zotero_key;
-		// Notes written by the Zotero Integration plugin carry `citekey` (this plugin writes
-		// `citation_key`); either one identifies the paper when Zotero provides citation keys.
-		const citekey = typeof fm?.citekey === "string" ? fm.citekey : typeof fm?.citation_key === "string" ? fm.citation_key : undefined;
-		if (!citekey) return undefined;
-		return Object.values(this.catalog.items).find((item) => item.citationKey === citekey)?.key;
+		return resolveItemKey(this.app.metadataCache.getFileCache(file)?.frontmatter, this.catalog);
 	}
 
 	/** The open note when it is a literature note with a catalog entry. */
@@ -255,12 +251,23 @@ export default class PaperCompanionPlugin extends Plugin {
 	private noteFor(item: PaperItem): { file: TFile | null; path: string } {
 		const folder = this.app.vault.getAbstractFileByPath(normalizePath(this.settings.notesFolder));
 		if (folder instanceof TFolder) {
-			for (const child of folder.children) {
-				if (child instanceof TFile && child.extension === "md" && this.zoteroKeyOf(child) === item.key) return { file: child, path: child.path };
-			}
+			// Subfolders too: a note filed under Papers/Read/ is still this paper's note.
+			let found: TFile | null = null;
+			Vault.recurseChildren(folder, (child) => {
+				if (!found && child instanceof TFile && child.extension === "md" && this.zoteroKeyOf(child) === item.key) found = child;
+			});
+			if (found) return { file: found, path: (found as TFile).path };
 		}
-		const path = normalizePath(`${this.settings.notesFolder}/${noteBaseName(item)}.md`);
+		const base = noteBaseName(item);
+		const path = normalizePath(`${this.settings.notesFolder}/${base}.md`);
 		const existing = this.app.vault.getFileByPath(path);
+		// A note of that name that belongs to another paper (same author, year and opening
+		// words) is left alone; this paper gets a name of its own.
+		const owner = existing ? this.zoteroKeyOf(existing) : undefined;
+		if (existing && owner && owner !== item.key) {
+			const own = normalizePath(`${this.settings.notesFolder}/${safeFileName(`${base} ${item.key}`)}.md`);
+			return { file: this.app.vault.getFileByPath(own), path: own };
+		}
 		return { file: existing, path };
 	}
 
@@ -295,14 +302,19 @@ export default class PaperCompanionPlugin extends Plugin {
 	}
 
 	private async pagesFor(file: TFile, item: PaperItem): Promise<{ pages: string[]; numPages: number } | null> {
-		const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
-		const pdfPath = typeof fm?.pdf === "string" && fm.pdf ? fm.pdf : item.pdfPath;
-		const result = await this.readPdf(pdfPath, item.title);
-		if ("error" in result) {
-			new Notice(result.error, 12000);
-			return null;
+		// The note's own `pdf` field wins, but it was written when the note was made: when that
+		// file has since moved (a renamed attachment, a new Zotero data directory), the path
+		// from the last sync is tried before giving up.
+		const fm: Record<string, unknown> | undefined = this.app.metadataCache.getFileCache(file)?.frontmatter;
+		const candidates = pdfCandidates(fm?.pdf, item.pdfPath);
+		let firstError = "";
+		for (const pdfPath of candidates.length ? candidates : [undefined]) {
+			const result = await this.readPdf(pdfPath, item.title);
+			if (!("error" in result)) return result;
+			firstError ||= result.error;
 		}
-		return result;
+		new Notice(firstError, 12000);
+		return null;
 	}
 
 	/** One question, the top papers by meaning, verbatim passages with pages from each PDF, in one note. */
