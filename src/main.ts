@@ -32,8 +32,12 @@ export default class PaperCompanionPlugin extends Plugin {
 	ollama!: OllamaClient;
 	private syncing = false;
 	private queryVectors = new Map<string, number[]>();
-	/** Paths of notes whose reading notes are being written, so a second run cannot start. */
-	private writingNotes = new Set<string>();
+	/**
+	 * Notes whose reading notes are being written, so a second run cannot start. The file itself
+	 * and not its path: the model takes minutes, and a note renamed or moved in that time keeps
+	 * its file object but not its path.
+	 */
+	private writingNotes = new Set<TFile>();
 
 	async onload(): Promise<void> {
 		await this.loadAll();
@@ -438,7 +442,7 @@ export default class PaperCompanionPlugin extends Plugin {
 	async writeReadingNotes(file: TFile): Promise<void> {
 		const item = this.catalog.items[this.zoteroKeyOf(file) ?? ""];
 		if (!item) return;
-		if (this.writingNotes.has(file.path)) {
+		if (this.writingNotes.has(file)) {
 			new Notice("Reading notes for this paper are already being written.");
 			return;
 		}
@@ -458,7 +462,7 @@ export default class PaperCompanionPlugin extends Plugin {
 			confirm.open();
 			if (!(await confirm.result)) return;
 		}
-		this.writingNotes.add(file.path);
+		this.writingNotes.add(file);
 		let notice: Notice | null = null;
 		try {
 			const extracted = await this.pagesFor(file, item);
@@ -512,7 +516,7 @@ export default class PaperCompanionPlugin extends Plugin {
 			new Notice(`Reading notes failed: ${this.describeModelError(err)}`, 12000);
 		} finally {
 			notice?.hide();
-			this.writingNotes.delete(file.path);
+			this.writingNotes.delete(file);
 		}
 	}
 

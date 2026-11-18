@@ -115,6 +115,40 @@ describe("Sync, when the papers cannot be embedded", () => {
 	});
 });
 
+describe("Write reading notes, when the note is renamed while the model is answering", () => {
+	it("does not leave the old name refused for the rest of the session", async () => {
+		const ctx = setup(renderLiteratureNote(paper), () => {
+			// Obsidian renames a note by changing the path of the same file object.
+			ctx.file.path = "Papers/Read/Lovelace 1843.md";
+		});
+		await ctx.plugin.writeReadingNotes(ctx.file);
+		expect(Notice.shown).toContain("Reading notes written.");
+		// The note is moved back (or another paper's note takes the old name) and the command is run again.
+		ctx.file.path = "Papers/Lovelace 1843.md";
+		Notice.shown.length = 0;
+		ui.answers.push(true);
+		await ctx.plugin.writeReadingNotes(ctx.file);
+		expect(Notice.shown).not.toContain("Reading notes for this paper are already being written.");
+		expect(Notice.shown).toContain("Reading notes written.");
+	});
+
+	it("still refuses a second run on the renamed note while the first is working", async () => {
+		const ctx = setup(renderLiteratureNote(paper));
+		let second: Promise<void> | null = null;
+		(ctx.plugin as unknown as { ollama: { chat: () => Promise<string> } }).ollama.chat = async () => {
+			if (!second) {
+				ctx.file.path = "Papers/Read/Lovelace 1843.md";
+				second = ctx.plugin.writeReadingNotes(ctx.file);
+				await second;
+			}
+			return MODEL_NOTES;
+		};
+		await ctx.plugin.writeReadingNotes(ctx.file);
+		expect(Notice.shown).toContain("Reading notes for this paper are already being written.");
+		expect(Notice.shown.filter((m) => m === "Reading notes written.")).toHaveLength(1);
+	});
+});
+
 describe("Write reading notes, when the note changes while the model is answering", () => {
 	const mine = "My own reading: check equation 3 against the table.";
 
