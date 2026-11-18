@@ -6,7 +6,7 @@ import { parseExport } from "./core/exports";
 import type { HttpRequest } from "./core/http";
 import { appendQA, mergeLiteratureNote, noteBaseName, renderLiteratureNote, replaceSection, SECTION_READING, splitFrontmatter } from "./core/notes";
 import { OllamaClient, OllamaError } from "./core/ollama";
-import { extractPdfPages, type PdfJsLike } from "./core/pdf";
+import { readPdfPages, type PdfJsLike } from "./core/pdf";
 import { askMessages, budgetPages, hasPageCitations, readingNotesMessages } from "./core/reading";
 import { parseQuotes, quoteSearchFileName, quotesMessages, renderQuoteSearch, type QuoteHit } from "./core/quotes";
 import { attachPdfs, ZoteroClient, ZoteroError } from "./core/zotero";
@@ -291,10 +291,7 @@ export default class PaperCompanionPlugin extends Plugin {
 		} catch (err) {
 			return { error: `Cannot read the PDF at ${expandHome(pdfPath)}: ${(err as Error).message}. Check the Zotero data directory setting.` };
 		}
-		const pdfjs = (await loadPdfJs()) as PdfJsLike;
-		const extracted = await extractPdfPages(bytes, pdfjs);
-		if (extracted.pages.every((p) => p.trim().length === 0)) return { error: "The PDF has no extractable text (a scan without OCR)." };
-		return extracted;
+		return readPdfPages(bytes, async () => (await loadPdfJs()) as PdfJsLike);
 	}
 
 	private async pagesFor(file: TFile, item: PaperItem): Promise<{ pages: string[]; numPages: number } | null> {
@@ -327,6 +324,19 @@ export default class PaperCompanionPlugin extends Plugin {
 		const notice = new Notice("", 0);
 		const hits: QuoteHit[] = [];
 		const think = this.settings.thinking === "auto" ? undefined : this.settings.thinking === "on";
+		try {
+			await this.collectQuotes(ranked, question, think, hits, notice);
+			await this.writeQuoteSearch(question, hits, total);
+		} catch (err) {
+			// Whatever went wrong (a folder that cannot be created, a name that is taken by a
+			// folder), say so: a quote search takes minutes and must not end in silence.
+			new Notice(`Find quotes failed: ${(err as Error).message}`, 12000);
+		} finally {
+			notice.hide();
+		}
+	}
+
+	private async collectQuotes(ranked: Ranked[], question: string, think: boolean | undefined, hits: QuoteHit[], notice: Notice): Promise<void> {
 		for (const [i, { item }] of ranked.entries()) {
 			notice.setMessage(`Quotes: reading paper ${i + 1} of ${ranked.length} with ${this.settings.chatModel}: ${item.title.slice(0, 60)}…`);
 			const noteLink = this.noteFor(item).path.replace(/\.md$/, "");
@@ -349,7 +359,9 @@ export default class PaperCompanionPlugin extends Plugin {
 				hits.push({ item, noteLink, quotes: [], pagesSeen: budget.pagesIncluded.length, numPages: pdf.numPages, error: this.describeModelError(err) });
 			}
 		}
-		notice.hide();
+	}
+
+	private async writeQuoteSearch(question: string, hits: QuoteHit[], total: number): Promise<void> {
 		const folder = normalizePath(`${this.settings.notesFolder}/Quotes`);
 		if (!this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
 		const path = normalizePath(`${folder}/${quoteSearchFileName(question)}.md`);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dehyphenate, extractPdfPages, joinTextItems, type PdfJsLike, type PdfTextItem } from "../src/core/pdf";
+import { dehyphenate, extractPdfPages, joinTextItems, readPdfPages, type PdfJsLike, type PdfTextItem } from "../src/core/pdf";
 
 /** A text item laid out on a line: `x` is the left edge, `width` as pdf.js reports it. */
 const at = (str: string, x: number, width: number, extra: Partial<PdfTextItem> = {}): PdfTextItem => ({ str, transform: [10, 0, 0, 10, x, 700], width, height: 10, hasEOL: false, ...extra });
@@ -71,5 +71,36 @@ describe("extractPdfPages", () => {
 		const out = await extractPdfPages(new Uint8Array(0), pdfjs, 2);
 		expect(out).toEqual({ pages: ["page 1 workflow", "page 2 workflow"], numPages: 3 });
 		expect(destroyed).toBe(true);
+	});
+});
+
+describe("readPdfPages", () => {
+	const doc = (texts: string[]): PdfJsLike => ({
+		getDocument: () => ({
+			promise: Promise.resolve({
+				numPages: texts.length,
+				getPage: (n: number) => Promise.resolve({ getTextContent: () => Promise.resolve({ items: [{ str: texts[n - 1], hasEOL: true }] }) }),
+			}),
+		}),
+	});
+	const failing = (err: Error): PdfJsLike => ({ getDocument: () => ({ promise: Promise.reject(err) }) });
+
+	it("returns the pages of a readable PDF", async () => {
+		expect(await readPdfPages(new Uint8Array(0), async () => doc(["one", "two"]))).toEqual({ pages: ["one", "two"], numPages: 2 });
+	});
+
+	it("reports a damaged, password-protected or text-less PDF as an error instead of throwing", async () => {
+		const damaged = await readPdfPages(new Uint8Array(0), async () => failing(new Error("Invalid PDF structure.")));
+		expect(damaged).toEqual({ error: expect.stringMatching(/could not be opened \(Invalid PDF structure\.\)\. It may be damaged/) as unknown });
+		const locked = new Error("No password given");
+		locked.name = "PasswordException";
+		expect(await readPdfPages(new Uint8Array(0), async () => failing(locked))).toEqual({ error: expect.stringMatching(/password-protected/) as unknown });
+		expect(await readPdfPages(new Uint8Array(0), async () => doc(["", "  "]))).toEqual({ error: expect.stringMatching(/no extractable text/) as unknown });
+		expect(await readPdfPages(new Uint8Array(0), async () => doc([]))).toEqual({ error: expect.stringMatching(/no extractable text/) as unknown });
+		// pdf.js itself failing to load is reported the same way.
+		const noLoader = await readPdfPages(new Uint8Array(0), async () => {
+			throw new Error("worker failed");
+		});
+		expect(noLoader).toEqual({ error: expect.stringMatching(/worker failed/) as unknown });
 	});
 });

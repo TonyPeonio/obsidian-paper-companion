@@ -49,6 +49,25 @@ export async function extractPdfPages(bytes: Uint8Array, pdfjs: PdfJsLike, maxPa
 }
 
 /**
+ * The pages of a PDF, or the reason there are none, as a sentence for the user. pdf.js rejects
+ * on a damaged or password-protected file; that must not abort a command (or a quote search
+ * that has already read other papers), so every failure comes back as `error`.
+ */
+export async function readPdfPages(bytes: Uint8Array, loadPdfJs: () => Promise<PdfJsLike>, maxPages = 400): Promise<PdfPages | { error: string }> {
+	let extracted: PdfPages;
+	try {
+		extracted = await extractPdfPages(bytes, await loadPdfJs(), maxPages);
+	} catch (err) {
+		const name = err instanceof Error ? err.name : "";
+		const message = err instanceof Error ? err.message : String(err);
+		if (name === "PasswordException" || /password/i.test(message)) return { error: "The PDF is password-protected, so its text cannot be read. Save an unprotected copy in Zotero and sync again." };
+		return { error: `The PDF could not be opened${message ? ` (${message})` : ""}. It may be damaged or not a PDF; open it in Zotero to check.` };
+	}
+	if (extracted.pages.every((p) => p.trim().length === 0)) return { error: "The PDF has no extractable text (a scan without OCR). Run OCR on it and sync again." };
+	return extracted;
+}
+
+/**
  * Joins pdf.js text items into lines. Items are not words: a word is often split around a
  * ligature ("work", "fl", "ow") or a font change ("(TNF", "α", ")"), and word spaces usually
  * arrive as their own " " items. So two items are glued when the second starts where the
