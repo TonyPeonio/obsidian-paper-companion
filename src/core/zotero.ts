@@ -7,7 +7,7 @@
 // http module rather than Obsidian's requestUrl; see ../node-http.ts.
 
 import { PAPER_TYPES, type PaperItem } from "./catalog";
-import { header, type HttpRequest } from "./http";
+import { header, serverUrl, type HttpRequest } from "./http";
 
 type Json = Record<string, unknown>;
 
@@ -41,7 +41,7 @@ export class ZoteroClient {
 	) {}
 
 	get baseUrl(): string {
-		return this.getBaseUrl().trim().replace(/\/+$/, "") || "http://127.0.0.1:23119";
+		return serverUrl(this.getBaseUrl()) || "http://127.0.0.1:23119";
 	}
 
 	/** True when the local API answers. */

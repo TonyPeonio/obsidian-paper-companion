@@ -24,6 +24,16 @@ describe("ZoteroClient", () => {
 		expect(out[0]).toMatchObject({ key: "K0", version: 10, title: "Paper K0", creators: ["Lovelace, Ada", "Turing, Alan"], year: "2024", doi: "10.1000/K0", tags: ["ml"], collections: ["Thesis"] });
 	});
 
+	it("reads a URL typed without http:// as http, instead of reporting that Zotero is not there", async () => {
+		// The real transport rejects "127.0.0.1:23119/api/…" as not a URL, which reads as "No Zotero".
+		const http = fakeHttp((url) => (new URL(url).protocol === "http:" ? { text: "[]" } : undefined));
+		const client = new ZoteroClient(() => " 127.0.0.1:23119/ ", http);
+		expect(client.baseUrl).toBe("http://127.0.0.1:23119");
+		expect(await client.available()).toBe(true);
+		expect(http.calls[0]).toBe("http://127.0.0.1:23119/api/users/0/items/top?limit=1&format=json");
+		expect(new ZoteroClient(() => "", http).baseUrl).toBe("http://127.0.0.1:23119");
+	});
+
 	it("skips non-paper types and reads a citation key from Extra", () => {
 		expect(toPaperItem(zoteroItem("N", { itemType: "note" }), new Map())).toBeNull();
 		const it = toPaperItem(zoteroItem("P", { itemType: "preprint", extra: "arXiv: 1234\nCitation Key: lovelace2024paper" }), new Map());

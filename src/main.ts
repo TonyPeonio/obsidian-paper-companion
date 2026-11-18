@@ -191,7 +191,12 @@ export default class PaperCompanionPlugin extends Plugin {
 			return { count: done, note: `, ${done} embedded for search by meaning` };
 		} catch (err) {
 			await this.saveAll();
-			const hint = err instanceof OllamaError ? ` Search by meaning needs the embedding model: run \`ollama pull ${model}\` and sync again. Keyword search works meanwhile.` : "";
+			// Pulling the model helps when Ollama says it has none; not when Ollama does not answer.
+			const hint = !(err instanceof OllamaError)
+				? ""
+				: err.status === 404 || /not found|no such model/i.test(err.message)
+					? ` Search by meaning needs the embedding model: run \`ollama pull ${model}\` and sync again. Keyword search works meanwhile.`
+					: " Keyword search works meanwhile; sync again when Ollama answers.";
 			new Notice(`Embedding stopped after ${done}/${todo.length}: ${(err as Error).message}.${hint}`, 15000);
 			return { count: done, note: done ? `, ${done} embedded` : ", not embedded" };
 		}

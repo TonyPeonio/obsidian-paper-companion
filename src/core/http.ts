@@ -18,6 +18,16 @@ export interface HttpRequestOptions {
 
 export type HttpRequest = (opts: HttpRequestOptions) => Promise<HttpResponse>;
 
+/**
+ * A server address as typed in settings, ready to request: trimmed, without trailing slashes,
+ * and with "http://" in front when no scheme was typed ("localhost:11434", as Ollama's own
+ * OLLAMA_HOST is written), which no transport would accept as it is.
+ */
+export function serverUrl(typed: string): string {
+	const t = typed.trim().replace(/\/+$/, "");
+	return !t || /^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `http://${t}`;
+}
+
 /** Case-insensitive header lookup. */
 export function header(headers: Record<string, string>, name: string): string | undefined {
 	const want = name.toLowerCase();

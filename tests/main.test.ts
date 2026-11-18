@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Notice, TFile } from "obsidian";
 import type { PaperItem } from "../src/core/catalog";
 import { renderLiteratureNote, replaceSection, sectionBody, SECTION_READING } from "../src/core/notes";
+import { OllamaError } from "../src/core/ollama";
 
 const ui = vi.hoisted(() => ({
 	/** Every yes/no question the plugin asked. */
@@ -79,6 +80,39 @@ beforeEach(() => {
 	ui.confirms.length = 0;
 	ui.answers.length = 0;
 	Notice.shown.length = 0;
+});
+
+describe("Sync, when the papers cannot be embedded", () => {
+	/** A plugin whose Zotero lists one paper and whose Ollama fails every embedding with `error`. */
+	function syncWith(error: Error) {
+		const plugin = new (PaperCompanionPlugin as unknown as new () => PaperCompanionPlugin)();
+		const internals = plugin as unknown as Record<string, unknown>;
+		internals.saveData = async () => {};
+		internals.zotero = { baseUrl: "http://127.0.0.1:23119", available: async () => true, collections: async () => new Map(), topItems: async () => [{ ...paper, pdfPath: undefined }], attachments: async () => [] };
+		internals.ollama = {
+			embed: async () => {
+				throw error;
+			},
+		};
+		return plugin;
+	}
+
+	it("does not tell the user to pull a model when Ollama is not running", async () => {
+		const plugin = syncWith(new OllamaError("Cannot reach Ollama at http://localhost:11434. Is it running? (net::ERR_CONNECTION_REFUSED)"));
+		await plugin.syncLibrary();
+		const told = Notice.shown.find((m) => m.startsWith("Embedding stopped")) ?? "";
+		expect(told).toMatch(/^Embedding stopped after 0\/1: Cannot reach Ollama at http:\/\/localhost:11434\. Is it running\?/);
+		expect(told).not.toMatch(/ollama pull/);
+		expect(told).toMatch(/Keyword search works meanwhile/);
+		// The library itself was read and kept.
+		expect(Object.keys(plugin.catalog.items)).toEqual([paper.key]);
+	});
+
+	it("names the pull command when Ollama answers that the model is not installed", async () => {
+		const plugin = syncWith(new OllamaError('model "nomic-embed-text" not found, try pulling it first', 404));
+		await plugin.syncLibrary();
+		expect(Notice.shown.find((m) => m.startsWith("Embedding stopped"))).toMatch(/run `ollama pull nomic-embed-text` and sync again/);
+	});
 });
 
 describe("Write reading notes, when the note changes while the model is answering", () => {

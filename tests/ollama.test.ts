@@ -58,6 +58,60 @@ describe("OllamaClient", () => {
 		await expect(client.embed("m", ["x"])).rejects.toThrow(/not found/);
 	});
 
+	it("says that Ollama cannot be reached, and where, when neither transport gets through", async () => {
+		// What Obsidian gives when Ollama is not running: fetch fails, then requestUrl rejects.
+		const client = new OllamaClient(
+			() => "http://localhost:11434",
+			fakeFetch(() => {
+				throw new TypeError("Failed to fetch");
+			}),
+			async () => {
+				throw new Error("net::ERR_CONNECTION_REFUSED");
+			},
+		);
+		for (const call of [() => client.chat({ model: "m", messages: [] }), () => client.embed("e", ["x"]), () => client.version()]) {
+			await expect(call()).rejects.toThrow(OllamaError);
+			await expect(call()).rejects.toThrow(/Cannot reach Ollama at http:\/\/localhost:11434\. Is it running\? \(net::ERR_CONNECTION_REFUSED\)/);
+		}
+	});
+
+	it("says that the server is not Ollama when the reply is not what Ollama sends", async () => {
+		// The Ollama URL points at some other web server (a wrong port): it answers 200 with a page.
+		const page = "<!doctype html><html><body>It works</body></html>";
+		const client = new OllamaClient(
+			() => "http://localhost:8080",
+			fakeFetch(() => new Response(page)),
+			async () => ({ status: 200, text: page }),
+		);
+		for (const call of [() => client.chat({ model: "m", messages: [] }), () => client.embed("e", ["x"]), () => client.listModels()]) {
+			await expect(call()).rejects.toThrow(OllamaError);
+			await expect(call()).rejects.toThrow(/http:\/\/localhost:8080 did not answer like Ollama/);
+		}
+		// The same when only the fallback transport gets through.
+		const viaFallback = new OllamaClient(
+			() => "http://localhost:8080",
+			fakeFetch(() => {
+				throw new TypeError("Failed to fetch");
+			}),
+			async () => ({ status: 200, text: page }),
+		);
+		await expect(viaFallback.chat({ model: "m", messages: [] })).rejects.toThrow(/did not answer like Ollama/);
+	});
+
+	it("reads a URL typed without http:// as http", async () => {
+		const urls: string[] = [];
+		const client = new OllamaClient(
+			() => " localhost:11434/ ",
+			fakeFetch((url) => {
+				urls.push(url);
+				return new Response(JSON.stringify({ version: "1" }));
+			}),
+		);
+		await client.version();
+		expect(urls).toEqual(["http://localhost:11434/api/version"]);
+		expect(new OllamaClient(() => "https://box.lan:11434/", fetch).baseUrl).toBe("https://box.lan:11434");
+	});
+
 	it("cosine and think stripping", () => {
 		expect(cosine([1, 0], [1, 0])).toBe(1);
 		expect(cosine([1, 0], [0, 1])).toBe(0);

@@ -2,6 +2,8 @@
 // injected POST (the plugin passes Obsidian's `requestUrl`, which bypasses CORS but cannot
 // stream), embeddings, model listing. No Obsidian import, so it is unit-tested as is.
 
+import { serverUrl } from "./http";
+
 export interface ChatMessage {
 	role: "system" | "user" | "assistant";
 	content: string;
@@ -48,7 +50,40 @@ export class OllamaClient {
 	) {}
 
 	get baseUrl(): string {
-		return this.getBaseUrl().trim().replace(/\/+$/, "");
+		return serverUrl(this.getBaseUrl());
+	}
+
+	/** Neither transport got a reply: Ollama is not running, or the URL is wrong. */
+	private unreachable(err: unknown): OllamaError {
+		return new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${err instanceof Error ? err.message : String(err)})`);
+	}
+
+	/** A reply came, but not one Ollama sends: some other server is at the URL. */
+	private notOllama(): OllamaError {
+		return new OllamaError(`The server at ${this.baseUrl} did not answer like Ollama. Check the Ollama URL in the plugin settings`);
+	}
+
+	/** The JSON object of a reply over the non-streaming transport. */
+	private async viaFallback(fallbackPost: FallbackPost, url: string, payload: string | undefined, method: "GET" | "POST"): Promise<Record<string, unknown>> {
+		let r: { status: number; text: string };
+		try {
+			r = await fallbackPost(url, payload, method);
+		} catch (err) {
+			throw this.unreachable(err);
+		}
+		if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
+		return this.object(r.text);
+	}
+
+	private object(text: string): Record<string, unknown> {
+		let json: unknown;
+		try {
+			json = JSON.parse(text);
+		} catch {
+			throw this.notOllama();
+		}
+		if (!json || typeof json !== "object" || Array.isArray(json)) throw this.notOllama();
+		return json as Record<string, unknown>;
 	}
 
 	async version(): Promise<string> {
@@ -99,26 +134,30 @@ export class OllamaClient {
 			if (req.signal?.aborted) throw err;
 			if (this.fallbackPost) {
 				body.stream = false;
-				const r = await this.fallbackPost(url, JSON.stringify(body), "POST");
-				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
-				const json = JSON.parse(r.text) as Record<string, unknown>;
+				const json = await this.viaFallback(this.fallbackPost, url, JSON.stringify(body), "POST");
 				const raw = ((json.message ?? {}) as Record<string, unknown>).content;
 				const content = stripThinkTags(typeof raw === "string" ? raw : "");
 				req.onDelta?.(content);
 				return content;
 			}
-			throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
+			throw this.unreachable(err);
 		}
 		if (!response.ok) throw new OllamaError(extractError(await response.text(), response.status), response.status);
 		if (!response.body) throw new OllamaError("Ollama returned an empty response body");
 		let text = "";
-		for await (const chunk of ndjson(response.body, req.signal)) {
-			if (chunk.error) throw new OllamaError(typeof chunk.error === "string" ? chunk.error : JSON.stringify(chunk.error));
-			const m = (chunk.message ?? {}) as Record<string, unknown>;
-			if (typeof m.content === "string" && m.content.length > 0) {
-				text += m.content;
-				req.onDelta?.(m.content);
+		try {
+			for await (const chunk of ndjson(response.body, req.signal)) {
+				if (chunk.error) throw new OllamaError(typeof chunk.error === "string" ? chunk.error : JSON.stringify(chunk.error));
+				const m = (chunk.message ?? {}) as Record<string, unknown>;
+				if (typeof m.content === "string" && m.content.length > 0) {
+					text += m.content;
+					req.onDelta?.(m.content);
+				}
 			}
+		} catch (err) {
+			// A line that is not JSON: a web page, not Ollama's stream.
+			if (err instanceof SyntaxError) throw this.notOllama();
+			throw err;
 		}
 		return stripThinkTags(text);
 	}
@@ -134,20 +173,16 @@ export class OllamaClient {
 
 	private async json(method: "GET" | "POST", path: string, payload: string | undefined, signal?: AbortSignal): Promise<Record<string, unknown>> {
 		const url = `${this.baseUrl}${path}`;
+		let res: Response;
 		try {
-			const res = await this.fetchImpl(url, payload === undefined ? { method, signal } : { method, headers: { "Content-Type": "application/json" }, body: payload, signal });
-			if (!res.ok) throw new OllamaError(extractError(await res.text(), res.status), res.status);
-			return (await res.json()) as Record<string, unknown>;
+			res = await this.fetchImpl(url, payload === undefined ? { method, signal } : { method, headers: { "Content-Type": "application/json" }, body: payload, signal });
 		} catch (err) {
-			if (err instanceof OllamaError) throw err;
 			if (signal?.aborted) throw err;
-			if (this.fallbackPost) {
-				const r = await this.fallbackPost(url, payload, method);
-				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
-				return JSON.parse(r.text) as Record<string, unknown>;
-			}
-			throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
+			if (this.fallbackPost) return this.viaFallback(this.fallbackPost, url, payload, method);
+			throw this.unreachable(err);
 		}
+		if (!res.ok) throw new OllamaError(extractError(await res.text(), res.status), res.status);
+		return this.object(await res.text());
 	}
 }
 
