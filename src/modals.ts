@@ -13,11 +13,17 @@ export class FindPapersModal extends SuggestModal<Ranked> {
 	) {
 		super(app);
 		this.setPlaceholder(placeholder);
-		this.setInstructions([
+		const instructions = [
 			{ command: "↑↓", purpose: "navigate" },
 			{ command: "↵", purpose: "open or create the literature note" },
 			{ command: "esc", purpose: "close" },
-		]);
+		];
+		// Say which search this is, and what would turn keyword search into search by meaning.
+		if (!fixed) {
+			const state = plugin.searchState();
+			instructions.push({ command: "search", purpose: state.ready ? `by meaning${state.reason ? ` (${state.reason})` : ""}` : `by keywords: ${state.reason}` });
+		}
+		this.setInstructions(instructions);
 		this.limit = 30;
 	}
 
@@ -69,7 +75,8 @@ export class QuestionModal extends Modal {
 			t.onChange((v) => (this.value = v));
 			t.inputEl.addClass("pc-modal-input");
 			t.inputEl.addEventListener("keydown", (e) => {
-				if (e.key === "Enter" && this.value.trim()) {
+				// Enter that confirms an input-method composition (Chinese, Japanese, Korean) is not "ask".
+				if (e.key === "Enter" && !e.isComposing && this.value.trim()) {
 					e.preventDefault();
 					this.finish(this.value.trim());
 				}
@@ -96,5 +103,46 @@ export class QuestionModal extends Modal {
 	onClose(): void {
 		this.contentEl.empty();
 		this.finish(null);
+	}
+}
+
+/** A yes/no question before something that cannot be undone. Resolves false on Cancel, Escape or a click outside. */
+export class ConfirmModal extends Modal {
+	private resolve!: (ok: boolean) => void;
+	readonly result: Promise<boolean>;
+	private done = false;
+
+	constructor(
+		app: App,
+		private heading: string,
+		private message: string,
+		private confirmText: string,
+	) {
+		super(app);
+		this.result = new Promise((res) => (this.resolve = res));
+	}
+
+	onOpen(): void {
+		this.titleEl.setText(this.heading);
+		this.contentEl.createEl("p", { text: this.message });
+		new Setting(this.contentEl)
+			.addButton((b) => b.setButtonText("Cancel").onClick(() => this.finish(false)))
+			.addButton((b) => {
+				// The class, not setWarning() (deprecated) or setDestructive() (Obsidian 1.13+ only).
+				b.buttonEl.addClass("mod-warning");
+				b.setButtonText(this.confirmText).onClick(() => this.finish(true));
+			});
+	}
+
+	private finish(ok: boolean): void {
+		if (this.done) return;
+		this.done = true;
+		this.resolve(ok);
+		this.close();
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+		this.finish(false);
 	}
 }

@@ -4,13 +4,13 @@ import { homedir } from "os";
 import { emptyCatalog, emptyIndex, embedText, itemsNeedingEmbedding, pruneIndex, rankByKeywords, rankBySimilarity, resolveItemKey, semanticSearchState, syncSummary, type Catalog, type PaperIndex, type PaperItem, type Ranked } from "./core/catalog";
 import { explainExportError, parseExport } from "./core/exports";
 import type { HttpRequest } from "./core/http";
-import { appendQA, freshNotePath, localDate, mergeLiteratureNote, noteBaseName, pdfCandidates, renderLiteratureNote, replaceSection, safeFileName, SECTION_READING, splitFrontmatter, tameModelMarkdown } from "./core/notes";
+import { appendQA, freshNotePath, hasReadingNotes, localDate, mergeLiteratureNote, noteBaseName, pdfCandidates, renderLiteratureNote, replaceSection, safeFileName, SECTION_READING, splitFrontmatter, tameModelMarkdown } from "./core/notes";
 import { OllamaClient, OllamaError } from "./core/ollama";
 import { readPdfPages, type PdfJsLike } from "./core/pdf";
 import { askMessages, budgetPages, hasPageCitations, readingNotesMessages } from "./core/reading";
 import { parseQuotes, quoteSearchFileName, quotesMessages, renderQuoteSearch, type QuoteHit } from "./core/quotes";
 import { attachPdfs, ZoteroClient, ZoteroError } from "./core/zotero";
-import { FindPapersModal, QuestionModal } from "./modals";
+import { ConfirmModal, FindPapersModal, QuestionModal } from "./modals";
 import { nodeHttpAvailable, nodeRequest } from "./node-http";
 import { DEFAULT_SETTINGS, type PaperCompanionSettings } from "./settings";
 import { PaperCompanionSettingTab } from "./settings-tab";
@@ -32,6 +32,8 @@ export default class PaperCompanionPlugin extends Plugin {
 	ollama!: OllamaClient;
 	private syncing = false;
 	private queryVectors = new Map<string, number[]>();
+	/** Paths of notes whose reading notes are being written, so a second run cannot start. */
+	private writingNotes = new Set<string>();
 
 	async onload(): Promise<void> {
 		await this.loadAll();
@@ -227,6 +229,11 @@ export default class PaperCompanionPlugin extends Plugin {
 		return rankByKeywords(q, this.catalog, limit);
 	}
 
+	/** Whether search is by meaning right now, and what would make it so. */
+	searchState(): { ready: boolean; reason: string } {
+		return semanticSearchState(this.catalog, this.index, this.settings.embeddingModel);
+	}
+
 	findPapers(): void {
 		if (Object.keys(this.catalog.items).length === 0) {
 			// First use: read the library (the sync shows its own progress and says what is
@@ -415,11 +422,29 @@ export default class PaperCompanionPlugin extends Plugin {
 	async writeReadingNotes(file: TFile): Promise<void> {
 		const item = this.catalog.items[this.zoteroKeyOf(file) ?? ""];
 		if (!item) return;
-		const extracted = await this.pagesFor(file, item);
-		if (!extracted) return;
-		const budget = budgetPages(extracted.pages, this.settings.numCtx);
-		const notice = new Notice(`Reading ${budget.pagesIncluded.length} of ${extracted.numPages} pages with ${this.settings.chatModel}…`, 0);
+		if (this.writingNotes.has(file.path)) {
+			new Notice("Reading notes for this paper are already being written.");
+			return;
+		}
+		// The section is replaced as a whole, so ask before that costs the user anything: notes
+		// from an earlier run that they may have corrected or added to.
+		if (hasReadingNotes(await this.app.vault.read(file))) {
+			const confirm = new ConfirmModal(
+				this.app,
+				"Replace the reading notes?",
+				`The reading notes section of "${file.basename}" already has text. Writing reading notes again replaces everything under that heading, including anything you changed or added there. The rest of the note is not touched.`,
+				"Replace",
+			);
+			confirm.open();
+			if (!(await confirm.result)) return;
+		}
+		this.writingNotes.add(file.path);
+		let notice: Notice | null = null;
 		try {
+			const extracted = await this.pagesFor(file, item);
+			if (!extracted) return;
+			const budget = budgetPages(extracted.pages, this.settings.numCtx);
+			notice = new Notice(`Reading ${budget.pagesIncluded.length} of ${extracted.numPages} pages with ${this.settings.chatModel}…`, 0);
 			const text = await this.ollama.chat({
 				model: this.settings.chatModel,
 				messages: readingNotesMessages(item, budget),
@@ -427,18 +452,19 @@ export default class PaperCompanionPlugin extends Plugin {
 				think: this.settings.thinking === "auto" ? undefined : this.settings.thinking === "on",
 				keep_alive: "10m",
 			});
-			notice.hide();
 			if (!text.trim()) {
-				new Notice("The model returned nothing.");
+				new Notice(`${this.settings.chatModel} returned no text, so the note was not changed. Try again, or set another chat model in the plugin settings.`, 10000);
 				return;
 			}
 			const footer = `_Written by ${this.settings.chatModel} from ${budget.pagesIncluded.length} of ${extracted.numPages} pages on ${today()}${budget.truncated ? "; pages were sampled to fit the context window" : ""}._`;
-			// vault.process reads and writes in one step, so text typed while the model was working is kept.
+			// vault.process reads and writes in one step, so an edit made in between cannot be lost.
 			await this.app.vault.process(file, (current) => replaceSection(current, SECTION_READING, `${tameModelMarkdown(text)}\n\n${footer}`));
 			new Notice(hasPageCitations(text) ? "Reading notes written." : "Reading notes written, but the model did not cite pages; try a larger model.", 8000);
 		} catch (err) {
-			notice.hide();
 			new Notice(`Reading notes failed: ${this.describeModelError(err)}`, 12000);
+		} finally {
+			notice?.hide();
+			this.writingNotes.delete(file.path);
 		}
 	}
 
