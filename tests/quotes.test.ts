@@ -39,6 +39,20 @@ describe("parseQuotes", () => {
 		expect(parseQuotes("Sure!")).toEqual([]);
 	});
 
+	it("does not take a quoted passage that begins with the word None for the NONE reply", () => {
+		// Papers say "None of the …" often; as the first item it used to empty the whole list.
+		const text = ['- "None of the baselines reaches this accuracy on the held-out set." [p. 4]', '- "The margin grows with the length of the input sequence." [p. 5]'].join("\n");
+		expect(parseQuotes(text)).toEqual([
+			{ text: "None of the baselines reaches this accuracy on the held-out set.", page: 4 },
+			{ text: "The margin grows with the length of the input sequence.", page: 5 },
+		]);
+		expect(parseQuotes("1. “None of the participants had prior training in the task.” (p. 7)")).toEqual([{ text: "None of the participants had prior training in the task.", page: 7 }]);
+		// The model's own "none", with or without an explanation, is still no quote.
+		expect(parseQuotes("None of the pages bear on the question.")).toEqual([]);
+		expect(parseQuotes("- NONE")).toEqual([]);
+		expect(parseQuotes('"NONE"')).toEqual([]);
+	});
+
 	it("keeps a quote without a page as page null", () => {
 		expect(parseQuotes('- "A sentence that is long enough to count as a quote."')).toEqual([{ text: "A sentence that is long enough to count as a quote.", page: null }]);
 	});

@@ -42,7 +42,9 @@ const QUOTE_RE = /["“”«»]([^"“”«»]{15,})["“”«»]/;
 /** Reads the model's list back into quotes; tolerant of numbering, straight or curly quotes and missing pages. */
 export function parseQuotes(text: string): Quote[] {
 	const trimmed = text.trim();
-	if (!trimmed || new RegExp(`^\\W*${NONE_MARKER}\\b`, "i").test(trimmed)) return [];
+	// NONE is the model's own word only outside quotation marks: a passage that begins
+	// "None of the …" is a quote like any other, also as the first item of the list.
+	if (!trimmed || new RegExp(`^[^\\w"“”«»]*${NONE_MARKER}\\b`, "i").test(trimmed)) return [];
 	const out: Quote[] = [];
 	for (const raw of trimmed.split(/\n+/)) {
 		const line = raw.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim();
