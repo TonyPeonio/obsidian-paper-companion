@@ -11,7 +11,7 @@ async function main() {
 	const question = process.argv[2] ?? "What problem does this work set out to solve, in the authors' words?";
 	const model = process.env.MODEL ?? "qwen3.5:9b";
 	const zotero = new ZoteroClient(() => process.env.ZOTERO_URL ?? "http://127.0.0.1:23119", nodeRequest);
-	const ollama = new OllamaClient(() => process.env.OLLAMA_URL ?? "http://localhost:11434");
+	const ollama = new OllamaClient(() => process.env.OLLAMA_URL ?? "http://localhost:11434", fetch);
 	const items = (await zotero.topItems()).filter((i) => i.abstract && i.abstract.length > 300).slice(0, Number(process.env.N ?? 3));
 	console.log(`${items.length} papers with abstracts; model ${model}; question: ${question}`);
 	for (const item of items) {

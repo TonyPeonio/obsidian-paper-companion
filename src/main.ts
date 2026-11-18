@@ -12,7 +12,7 @@ import { parseQuotes, quoteSearchFileName, quotesMessages, renderQuoteSearch, ty
 import { attachPdfs, ZoteroClient, ZoteroError } from "./core/zotero";
 import { ConfirmModal, FindPapersModal, QuestionModal } from "./modals";
 import { nodeHttpAvailable, nodeRequest } from "./node-http";
-import { DEFAULT_SETTINGS, type PaperCompanionSettings } from "./settings";
+import { DEFAULT_SETTINGS, sanitizeSettings, type PaperCompanionSettings } from "./settings";
 import { PaperCompanionSettingTab } from "./settings-tab";
 
 interface SavedData {
@@ -47,7 +47,8 @@ export default class PaperCompanionPlugin extends Plugin {
 		this.zotero = new ZoteroClient(() => this.settings.zoteroApiUrl, this.http);
 		this.ollama = new OllamaClient(
 			() => this.settings.ollamaUrl,
-			undefined,
+			// Streaming replies need fetch (requestUrl cannot stream); requestUrl below is the fallback.
+			(input, init) => window.fetch(input, init),
 			async (url, body, method) => {
 				const res = await requestUrl(method === "GET" ? { url, method, throw: false } : { url, method, contentType: "application/json", body, throw: false });
 				return { status: res.status, text: res.text };
@@ -95,9 +96,8 @@ export default class PaperCompanionPlugin extends Plugin {
 
 	private async loadAll(): Promise<void> {
 		const data = ((await this.loadData()) ?? {}) as SavedData;
-		this.settings = { ...DEFAULT_SETTINGS, ...(data.settings ?? {}) };
-		// 0.1.0 defaulted to "localhost", which can resolve to ::1 while Zotero listens on IPv4.
-		if (this.settings.zoteroApiUrl === "http://localhost:23119") this.settings.zoteroApiUrl = DEFAULT_SETTINGS.zoteroApiUrl;
+		// Also switches the "localhost" URL that 0.1.0 saved over to 127.0.0.1.
+		this.settings = sanitizeSettings(data.settings);
 		if (data.catalog?.version === 1) this.catalog = data.catalog;
 		if (data.index?.version === 1) this.index = data.index;
 	}

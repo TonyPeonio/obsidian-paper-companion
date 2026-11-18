@@ -4,7 +4,7 @@ import { OllamaClient } from "../src/core/ollama";
 
 async function main() {
 	const url = process.env.OLLAMA_URL ?? "http://localhost:11434";
-	const client = new OllamaClient(() => url);
+	const client = new OllamaClient(() => url, fetch);
 	for (const [name, run] of [
 		["version", () => client.version()],
 		["listModels", async () => (await client.listModels()).map((m) => m.name).slice(0, 5)],

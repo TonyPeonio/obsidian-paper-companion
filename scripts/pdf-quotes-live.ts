@@ -128,7 +128,7 @@ async function main() {
 	const dataDir = expandHome(process.env.ZOTERO_DIR ?? `${homedir()}/Zotero`);
 
 	const zotero = new ZoteroClient(() => process.env.ZOTERO_URL ?? "http://127.0.0.1:23119", nodeRequest);
-	const ollama = new OllamaClient(() => process.env.OLLAMA_URL ?? "http://localhost:11434");
+	const ollama = new OllamaClient(() => process.env.OLLAMA_URL ?? "http://localhost:11434", fetch);
 
 	let t0 = Date.now();
 	const [items, attachments] = await Promise.all([zotero.topItems(), zotero.attachments()]);

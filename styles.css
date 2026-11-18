@@ -33,3 +33,25 @@
 .pc-modal-input {
 	width: 100%;
 }
+
+/* Outcome of a Test button, under the setting's description. */
+.pc-setting-result:empty {
+	display: none;
+}
+
+.pc-setting-result {
+	margin-top: var(--size-4-1);
+	user-select: text;
+}
+
+.pc-setting-result.pc-ok {
+	color: var(--text-success);
+}
+
+.pc-setting-result.pc-error {
+	color: var(--text-error);
+}
+
+input.pc-invalid {
+	border-color: var(--text-error);
+}

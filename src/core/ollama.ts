@@ -41,7 +41,9 @@ type FetchLike = typeof fetch;
 export class OllamaClient {
 	constructor(
 		private getBaseUrl: () => string,
-		private fetchImpl: FetchLike = (...args) => fetch(...args),
+		// Streaming needs fetch (Obsidian's requestUrl cannot stream), so the caller passes one:
+		// the plugin window.fetch (with requestUrl as `fallbackPost`), the Node scripts Node's.
+		private fetchImpl: FetchLike,
 		private fallbackPost?: FallbackPost,
 	) {}
 
@@ -147,6 +149,26 @@ export class OllamaClient {
 			throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
 		}
 	}
+}
+
+/** The models among `wanted` that Ollama does not list ("name" also matches "name:latest"). */
+export function missingModels(installed: string[], wanted: string[]): string[] {
+	const seen = new Set<string>();
+	return wanted
+		.map((m) => m.trim())
+		.filter((m) => {
+			if (!m || seen.has(m)) return false;
+			seen.add(m);
+			return !installed.some((name) => name === m || name === `${m}:latest`);
+		});
+}
+
+/** What a successful connection test found, with the pull commands for models that are not installed. */
+export function connectionReport(version: string, installed: string[], wanted: string[]): string {
+	const missing = missingModels(installed, wanted);
+	const head = `Connected to Ollama ${version} (${installed.length === 1 ? "1 model" : `${installed.length} models`}).`;
+	if (missing.length === 0) return `${head} The chat and embedding models are installed.`;
+	return `${head} Not installed: ${missing.join(", ")}. In a terminal, run: ${missing.map((m) => `ollama pull ${m}`).join(" && ")}`;
 }
 
 /** Some models leak <think>…</think> into content when thinking is not separated. */
